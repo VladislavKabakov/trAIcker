@@ -1,0 +1,9 @@
+*
+!requirements.txt
+!server.py
+!agents.py
+!simulation.py
+!sprint.py
+!public/
+!public/**
+!docker_start.py

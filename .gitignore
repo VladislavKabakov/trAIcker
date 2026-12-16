@@ -1,0 +1,25 @@
+tracker.sqlite3*
+node_modules/
+vendor/
+__pycache__/
+.ruff_cache/
+.DS_Store
+
+# Local runtime, test artifacts and credentials
+.venv/
+venv/
+.env
+.env.*
+*.db
+*.db-*
+*.sqlite*
+*.zip
+*.log
+*.pem
+*.key
+.codex/
+auth.json
+credentials*.json
+.pytest_cache/
+playwright-report/
+test-results/

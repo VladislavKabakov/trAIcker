@@ -1,0 +1,165 @@
+import os
+import tempfile
+import unittest
+from unittest.mock import patch
+import subprocess
+import itertools
+
+storage = tempfile.TemporaryDirectory()
+os.environ["TRACKER_DB"] = storage.name + "/test.sqlite3"
+import server
+import simulation as sim
+import agents
+
+
+class Tests(unittest.TestCase):
+    def test_routes(self):
+        for p in sim.paths + ["manual"]:
+            s = sim.simulate(p)
+            self.assertTrue(s["ready"])
+            self.assertTrue(all(h > 0 for h in s["loads"]))
+            self.assertEqual(len(s["loads"]), 19)
+            self.assertEqual(s["work"], sum(s["loads"]))
+            self.assertEqual(
+                s["labor"], sum(v * rate for v, rate in zip(s["loads"], sim.rates))
+            )
+            self.assertEqual(s["cost"], s["labor"] + s["ai"])
+            self.assertEqual(s["hours"], sum(row["hours"] for row in s["rows"]))
+            for r in s["rows"]:
+                self.assertLessEqual(max(r["staff"].values()), r["hours"])
+            self.assertEqual(s, sim.simulate(p))
+
+    def test_prefix_independence(self):
+        for p, q in itertools.product(sim.paths, repeat=2):
+            for i in range(3):
+                if p[:i] == q[:i]:
+                    self.assertEqual(
+                        sim.simulate(p)["rows"][: i + 1],
+                        sim.simulate(q)["rows"][: i + 1],
+                    )
+
+    def test_no_release_on_failure(self):
+        with patch.object(sim, "checks", return_value=[dict(name="Ошибка", ok=False)]):
+            for p in sim.paths:
+                s = sim.simulate(p)
+                self.assertFalse(s["ready"])
+                self.assertEqual(s["rows"][-1]["work"], 0)
+
+    def test_matrix(self):
+        for p in sim.paths:
+            for t in sim.matrix(p):
+                self.assertNotEqual(t["owner"], t["review"])
+                self.assertTrue(0 <= t["affinity"] <= 1)
+
+    def test_fallback(self):
+        for p in sim.paths:
+            for i in range(4):
+                if i == 2 and p[1] == "0":
+                    continue
+                with patch(
+                    "agents.subprocess.run",
+                    side_effect=subprocess.TimeoutExpired("codex", 8),
+                ) as call:
+                    e = agents.call(i, p[:i], agents.defaults(), "")
+                    self.assertEqual(e["reason"], "Таймаут")
+                    self.assertEqual(e["text"], agents.prepared(i, p[:i]))
+                    call.assert_called_once()
+
+    def test_offline(self):
+        with patch("agents.subprocess.run") as call:
+            agents.call(0, "", dict(agents.defaults(), live=False), "")
+            call.assert_not_called()
+
+    def test_malformed(self):
+        with patch(
+            "agents.subprocess.run",
+            return_value=subprocess.CompletedProcess([], 0, "broken json"),
+        ):
+            self.assertEqual(
+                agents.call(1, "0", agents.defaults(), "")["source"], "record"
+            )
+
+    def test_invalid_settings(self):
+        s = agents.defaults()
+        s["agents"][0]["effort"] = "invalid"
+        self.assertRaises(ValueError, server.validate, s)
+
+    def test_best_is_not_cheapest(self):
+        self.assertGreater(
+            sim.simulate(sim.complete(""))["cost"],
+            min(sim.simulate(p)["cost"] for p in sim.paths),
+        )
+
+    def test_fork(self):
+        r, _ = server.prepare(dict(op="start"))
+        r.update(path="111", events=[1, 2, 3, 4])
+        server.save(r)
+        child, _ = server.prepare(dict(op="replay", index=1, id=r["id"]))
+        self.assertEqual(child["events"], [1, 2])
+        self.assertEqual(child["path"], "1")
+        self.assertEqual(server.load(r["id"]), r)
+        self.assertRaises(
+            ValueError,
+            server.prepare,
+            dict(op="step", choice="1", path="11", id=r["id"]),
+        )
+
+
+class LaunchTests(unittest.TestCase):
+    def test_all_paths(self):
+        self.assertEqual(len(sim.routes), 32)
+        for path in sim.routes + ["manual"]:
+            s = sim.extended(path)
+            self.assertEqual(len(s["rows"]), 6)
+            self.assertEqual(len(s["tests"]), 5)
+            self.assertTrue(s["ready"])
+            self.assertEqual(
+                s["cost"],
+                sum(sim.rates[i] * v for i, v in enumerate(s["loads"])) + s["ai"],
+            )
+            self.assertEqual(s["work"], sum(s["loads"]))
+            self.assertEqual(s["hours"], sum(x["hours"] for x in s["rows"]))
+            for r in s["rows"]:
+                self.assertGreaterEqual(r["hours"], max(r["staff"].values()))
+                self.assertGreaterEqual(r["hours"], r["fix"] + r["wait"])
+            if path != "manual":
+                for i in range(5):
+                    pref = path[:i]
+                    other = sim.extended(sim.rollout_advice(pref))
+                    self.assertEqual(s["rows"][: i + 1], other["rows"][: i + 1])
+                    self.assertEqual(
+                        sim.extended_matrix(pref)[i]["owner"],
+                        sim.extended_matrix(path)[i]["owner"],
+                    )
+            self.assertEqual(s["first"], 100 - 5 * sum(r["failed"] for r in s["rows"]))
+
+    def test_legacy_and_decision_cost(self):
+        self.assertEqual(sim.simulate("111")["cost"], 445700)
+        self.assertGreater(sim.extended("11111")["hours"], 80)
+        self.assertLess(sim.extended(sim.rollout_advice(""))["hours"], 80)
+
+    def test_new_release_gate(self):
+        with patch.object(sim, "partial_check", return_value=False):
+            for path in sim.routes:
+                self.assertFalse(sim.extended(path)["ready"])
+                self.assertEqual(sim.extended(path)["rows"][-1]["work"], 0)
+
+    def test_no_codex(self):
+        with (
+            patch.object(agents, "BINARY", "/nonexistent"),
+            patch("agents.subprocess.run") as call,
+        ):
+            self.assertFalse(agents.defaults()["live"])
+            for path in sim.routes:
+                for i in range(4):
+                    self.assertTrue(
+                        agents.call(
+                            i, path[:i], dict(agents.defaults(), live=True), ""
+                        )["text"]
+                    )
+            call.assert_not_called()
+
+    def test_card_snapshot(self):
+        log = [dict(step=0, title="a"), dict(step=2, title="b")]
+        cards = server.restore_cards(dict(cards={"EXT-123": dict(log=log)}), 1)
+        self.assertEqual(cards["EXT-123"]["title"], "a")

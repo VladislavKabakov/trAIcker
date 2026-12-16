@@ -1,0 +1,18 @@
+{
+  "private": true,
+  "scripts": {
+    "build": "tsc --noEmit && esbuild src/app.tsx --bundle --minify --outfile=public/app.js"
+  },
+  "dependencies": {
+    "lucide-react": "0.468.0",
+    "react": "18.3.1",
+    "react-dom": "18.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "18.3.20",
+    "@types/react-dom": "18.3.6",
+    "esbuild": "0.25.4",
+    "prettier": "3.5.3",
+    "typescript": "5.8.3"
+  }
+}

@@ -218,9 +218,9 @@ const assert = require("node:assert");
         await p.getByLabel("Поддержка в месяц, ₽").fill("0");
         await p.getByLabel("Внедрение, ₽").fill("0");
         await p.getByText("Нет затрат", { exact: true }).waitFor();
-        await p.getByLabel("Доля полезного времени, %").fill("120");
+        await p.getByLabel("Доля времени для других задач, %").fill("120");
         assert.equal(
-          await p.getByLabel("Доля полезного времени, %").inputValue(),
+          await p.getByLabel("Доля времени для других задач, %").inputValue(),
           "100",
         );
         await button("По умолчанию");

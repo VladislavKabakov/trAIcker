@@ -57,6 +57,8 @@ init()
 def profiles():
     with db() as c:
         result = {k: json.loads(v) for k, v in c.execute("select * from profiles")}
+    for profile in result.values():
+        ag.refresh_instructions(profile)
     # Older Docker volumes always defaulted to offline, with no switch in the UI.
     if ag.docker_mode() and not result["Текущий"].get("manual_mode"):
         current = result["Текущий"]
@@ -98,7 +100,7 @@ def validate(s):
         or type(s.get("timeout")) != int
         or not 1 <= s["timeout"] <= 60
     ):
-        raise ValueError("Лимит ожидания 1–60 секунд")
+        raise ValueError("Укажите время ожидания от 1 до 60 секунд.")
     allowed = ag.models()
     if len(s["agents"]) != 4:
         raise ValueError("Нужно четыре роли")
@@ -247,7 +249,7 @@ async def advance(data, ws):
             event = dict(
                 role=-1,
                 source="human",
-                text="Аналитик и эксперт сверили правила выплат. PO утвердила 50 ₽ за счёт площадки. Обновлены доли и возврат.",
+                text="Алина согласовала доплату из бюджета акции. Продавец получит 850 ₽, из них 800 ₽ заплатит покупатель и 50 ₽ добавит площадка.",
                 seconds=0,
             )
         else:
@@ -258,7 +260,7 @@ async def advance(data, ws):
             )
         if role == 2 and event["role"] == 2:
             event["decision"] = (
-                "PO утвердила 50 ₽ за счёт площадки. Изменены доли и возврат."
+                "Алина согласовала доплату в 50 ₽. Продавец получит 850 ₽."
             )
         event["id"] = uuid.uuid4().hex
         run["events"].append(event)

@@ -1,6 +1,7 @@
 """One isolated Codex call per handoff. No generated code is executed."""
 
-import json, os, shutil, subprocess, tempfile, time
+from hashlib import sha256
+import json, os, re, shutil, subprocess, tempfile, time
 from pathlib import Path
 
 ROLES = ["Аналитик", "Разработчик", "Координатор", "Тестировщик"]
@@ -10,12 +11,22 @@ BINARY = (
     or "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"
 )
 DEFAULTS = [
-    "Сформулируй критерий приёмки цены в корзине и открытый вопрос о плательщике.",
-    "Напиши формулу доли продавца с примером в рублях и назови зависимость для возврата. Не решай за PO.",
-    "Свяжи конфликт правил с двумя затронутыми модулями. Предложи вариант на утверждение PO.",
-    "Приведи один числовой пример проверки возврата с ожидаемым результатом. Не заявляй о запуске тестов.",
+    "Сравни сумму скидки с лимитом продавца и задай вопрос о недостающей сумме.",
+    "Рассчитай 15% от цены каждого товара (90 ₽ и 60 ₽). Объясни, зачем сохранить обе суммы для частичного возврата. Не обсуждай доплату.",
+    "Предложи добавить к выплате продавцу 50 ₽ за счёт площадки и отменить эту доплату при возврате всего заказа.",
+    "Опиши полную отмену заказа. Покупателю возвращают только 800 ₽. Скидка продавца (150 ₽) и доплата площадки (50 ₽) аннулируются. Укажи все три суммы.",
 ]
-BASE = "Маркетплейс. Цена 1000 ₽. Скидка покупателю 20%, продавец покрывает максимум 15% исходной цены. "
+BASE = "В заказе два товара за 600 ₽ и 400 ₽. До скидки заказ стоит 1 000 ₽. Покупателю обещали скидку 20%, продавец покрывает до 15% исходной цены. "
+
+
+# Only replace the original built-in prompts, never user-edited instructions.
+OLD_PROMPTS = ['080cf1a02e4082d0', '1f7332b49ad6759b', 'f128762195e660b4', 'cbc879ba15f7efcf']
+
+
+def refresh_instructions(profile):
+    for i, agent in enumerate(profile["agents"]):
+        if sha256(agent["instruction"].encode()).hexdigest()[:16] == OLD_PROMPTS[i]:
+            agent["instruction"] = DEFAULTS[i]
 
 
 def docker_mode():
@@ -86,28 +97,43 @@ def defaults():
 
 
 def prepared(role, path):
-    name = "Никита с наставником" if path.startswith("1") else "Павел"
     if role == 0:
-        return "Корзина должна показать 800 ₽. Продавец покрывает до 150 ₽. Согласуйте, кто оплатит оставшиеся 50 ₽."
+        return "Из 200 ₽ скидки продавец по договору покрывает 150 ₽. Кто оплатит оставшиеся 50 ₽?"
     if role == 1:
-        return f"{name} фиксирует долю продавца до 150 ₽. Для возврата нужно сохранить распределение скидки в заказе."
+        return "Продавец покрывает 15% цены каждого товара, то есть 90 ₽ за первый и 60 ₽ за второй. Сохраним суммы отдельно на случай частичного возврата."
     if role == 2:
-        return "Доля продавца ограничена 150 ₽. Предлагаю отнести 50 ₽ на площадку и обновить расчёт долей и возврат. Решение за PO."
-    return (
-        "Проверка "
-        + ("двумя рецензентами" if path.endswith("0") else "по очереди")
-        + " — при полном возврате покупателю причитается 800 ₽. Сторнируем доли 150 ₽ и 50 ₽."
-    )
+        return "Предлагаю добавить 50 ₽ к выплате продавцу из бюджета акции. Если покупатель вернёт весь заказ, эту доплату нужно отменить."
+    return "При полной отмене заказа покупатель должен получить 800 ₽. Скидку продавца в 150 ₽ и доплату площадки в 50 ₽ нужно отменить."
+
+
+def matches_case(role, reply):
+    """Catch missing amounts and common refund misstatements in the built-in case."""
+    amounts = set(re.findall(r"(?<![\d.,])\d+(?=\s*(?:₽|руб))", reply.lower()))
+    required = ({"150", "50"}, {"90", "60"}, {"50"}, {"800"})[role]
+    if not required.issubset(amounts):
+        return False
+    if role == 3:
+        if amounts - {"800", "150", "50"}:
+            return False
+        # The seller and marketplace contributions are reversed, never refunded to them.
+        if {"150", "50"} & amounts:
+            if not {"150", "50"}.issubset(amounts):
+                return False
+            if not re.search(r"аннулир|отменя|отменить|отменят|отменим|сторнир|обнул", reply, re.I):
+                return False
+        if re.search(r"вернутся|верн[её]тся|верн\w*\s+(продавцу|площадке)", reply, re.I):
+            return False
+    return True
 
 
 def call(role, path, settings, previous):
     cfg = settings["agents"][role]
-    person = "Никита с наставником" if path.startswith("1") else "Павел"
+    # Give the model the current state without inviting a recap of earlier choices.
     context = [
         "",
-        f"Исполнитель {person}.",
-        f"Расчёт ведёт {person}.",
-        "PO утвердил доли 150 ₽ продавец и 50 ₽ площадка. "
+        "Плательщик оставшихся 50 ₽ ещё не согласован.",
+        "Выплата продавцу с доплатой составит 850 ₽.",
+        "Алина согласовала распределение скидки. Продавец покрывает 150 ₽, площадка добавляет 50 ₽. "
         + (
             "Две проверки параллельно."
             if path.endswith("0")
@@ -115,7 +141,9 @@ def call(role, path, settings, previous):
         ),
     ][role]
     prompt = (
-        f"Ты {ROLES[role]} в учебной симуляции. Только текст по-русски, до 180 символов, без markdown. "
+        f"Твоя роль в команде маркетплейса — {ROLES[role].lower()}. Ответь коллеге по-русски в одном или двух предложениях до 160 символов. "
+        "Пиши простыми словами, без заголовков, списков, вводных фраз, сокращений должностей и разметки. "
+        "Не используй двоеточие и точку с запятой. Не пересказывай прошлые шаги и не называй исполнителей. Используй только данные заказа. Не приписывай команде действия, решения или результаты проверок, которых нет в условиях. "
         "Инструменты, файлы и команды не используй. "
         + BASE
         + context
@@ -210,7 +238,9 @@ def call(role, path, settings, previous):
                     reply = item.get("text", "").strip()
                 if ev.get("type") == "turn.completed":
                     out["tokens"] = ev.get("usage")
-            if not r.returncode and 20 <= len(reply) <= 240:
+            if not r.returncode and cfg["instruction"] == DEFAULTS[role] and not matches_case(role, reply):
+                out["reason"] = "Ответ не прошёл проверку сумм"
+            elif not r.returncode and 20 <= len(reply) <= 240:
                 out.update(text=reply, source="codex", reason="")
             else:
                 out["reason"] = "Ошибка Codex" if r.returncode else "Формат ответа"

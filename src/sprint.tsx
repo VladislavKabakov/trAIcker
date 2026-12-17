@@ -79,7 +79,7 @@ function SprintEditor({ item, d, save, review }) {
       {fixed ? (
         <>
           <p>{v.description}</p>
-          <small>Пять решений жюри · срок до старта акции 80 ч</small>
+          <small>У жюри пять решений и 80 рабочих часов до старта акции</small>
         </>
       ) : (
         <>
@@ -187,7 +187,7 @@ function SprintEditor({ item, d, save, review }) {
             onClick={() => review(item)}
           >
             {fixed ? <Play size={16} /> : <ScanSearch size={18} />}
-            {fixed ? "Начать разбор" : "Оценить с ИИ"}
+            {fixed ? "Начать разбор" : "Сравнить затраты"}
           </button>
         )}
         {v.key && !fixed && !changed && (
@@ -451,11 +451,11 @@ export function Sprint({ d, go, start, M, update, Avatar, ExtraCase }) {
               <small>
                 {over === 4
                   ? isCase
-                    ? "Отпустите для запуска кейса"
-                    : "Отпустите для оценки затрат"
+                    ? "Отпустите, чтобы начать разбор"
+                    : "Отпустите, чтобы сравнить затраты"
                   : drag
                     ? "Перетащите сюда · " + drag
-                    : "Перетащите задачу или выберите из списка"}
+                    : "Перетащите сюда задачу или выберите её из списка"}
               </small>
             </span>
             <ChevronRight size={19} />
@@ -560,7 +560,8 @@ export function Sprint({ d, go, start, M, update, Avatar, ExtraCase }) {
                     <b>{t.title}</b>
                     {scenario && (
                       <span className="promoDetail">
-                        Скидка 20% · кто покроет разницу в 50 ₽?
+                        Запустить скидку 20% за 10 рабочих дней и проверить
+                        возвраты
                       </span>
                     )}
                     {scenario && (

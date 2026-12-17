@@ -163,3 +163,25 @@ class LaunchTests(unittest.TestCase):
         log = [dict(step=0, title="a"), dict(step=2, title="b")]
         cards = server.restore_cards(dict(cards={"EXT-123": dict(log=log)}), 1)
         self.assertEqual(cards["EXT-123"]["title"], "a")
+
+    def test_advice_and_acceptance(self):
+        for path in sim.routes:
+            run = sim.extended(path)
+            self.assertEqual(len([s for s in run["rows"] if s["failed"]]), run["failed"])
+            remaining = 80 - sum(row["hours"] for row in run["rows"][:-1])
+            self.assertEqual(sim.rollout_advice(path[:4])[4] == "1", remaining >= 15)
+            self.assertEqual(run["rows"][-1]["hours"], 8 if path[4]=="0" else (15 if path[2]=="1" else 13))
+            self.assertEqual(sim.extended_matrix(path)[2]["agent"], 2 if path[1]=="1" else None)
+
+    def test_custom_instruction_unchanged(self):
+        conf = agents.defaults()
+        conf["agents"][2]["instruction"] = "Проверь доплату."
+        agents.refresh_instructions(conf)
+        self.assertEqual(conf["agents"][2]["instruction"], "Проверь доплату.")
+
+    def test_refund_copy(self):
+        for role in range(4):
+            self.assertTrue(agents.matches_case(role, agents.prepared(role, "110"[:role])))
+        self.assertFalse(agents.matches_case(3, "Верните 800 ₽. Продавцу вернутся 150 ₽, площадке 50 ₽."))
+        self.assertFalse(agents.matches_case(3, "Покупателю причитается 1 000 ₽."))
+        self.assertTrue(agents.matches_case(3, "Покупателю возвращаем 800 ₽, а 150 ₽ и 50 ₽ аннулируем."))

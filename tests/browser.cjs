@@ -43,19 +43,73 @@ const assert = require("node:assert");
     assert.equal(await p.locator(".stats").count(), 0);
     await click("Команда");
     assert.equal(await p.locator(".grid3 section").count(), 19);
+    assert.equal(await p.locator(".staffCards .skillLine").count(), 19);
+    await shot("team");
+    await button("Junior");
+    assert.equal(await p.locator(".staffCards [data-person='6']").count(), 1);
+    assert.equal(await p.locator(".staffCards [data-person='5']").count(), 0);
+    await button("Все");
+    await p.getByLabel("Поиск по команде").fill("наставник");
+    assert.equal(await p.locator(".staffCards [data-person='5']").count(), 1);
     await click("Агенты");
     await p.getByText("Работа без Codex").waitFor();
     await click("Трекер");
     const next = async (i, v, first) => {
       await p.locator('.decision[data-step="' + (i + 1) + '"]').waitFor();
       assert.equal(await p.locator(".kanban").count(), 0);
+      assert.equal(
+        await p.locator(".adviceLink,[data-advice],.verdict").count(),
+        0,
+      );
+      assert.equal(await p.locator(".voteStrip .voted").count(), i);
+      assert.equal(
+        await p.getByText(/Совет trAIcker|План trAIcker/).count(),
+        0,
+      );
       assert.equal(await p.locator(".choice.chosen").count(), 0);
       assert.equal(await p.locator(".lastChoice").count(), i ? 1 : 0);
-      assert(await p.locator(".commit button").isDisabled());
-      if (first) await shot("choice" + i);
+      assert(await p.locator(".commit button.primary").isDisabled());
+      const who = data.people[[1, 0, 15, 1, 1][i]];
+      assert(
+        (await p.locator(".decisionOwner").innerText()).includes(who.name),
+      );
+      const trace = p.locator(".workTrace.compact");
+      assert.equal(
+        (await trace.locator(".traceItem:not(.agentStep)").count()) >= 2,
+        true,
+      );
+      if (first) {
+        await shot("choice" + i);
+        await button("Матрица и роли");
+        assert.equal(await p.locator(".reviewLoad .spread").count(), 2);
+        await close();
+        if (i === 0) {
+          await trace.locator("summary").click();
+          assert(
+            (await trace.locator(".promptDetails p").innerText()).includes(
+              "аналитик",
+            ),
+          );
+          await trace.locator("summary").click();
+          await button("Матрица и роли");
+          assert.equal(await p.locator(".assignment .person").count(), 2);
+          await shot("matrix");
+          await close();
+        }
+        if (i === 1) {
+          await p.locator(".completedStage").click();
+          await p.locator(".stageCost summary").click();
+          assert.equal(await p.locator(".costPerson").count(), 11);
+          const cost = await plain(p.locator(".stageCost"));
+          for (const piece of ["23 ч", "108 чел.-ч", "255 500", "Codex", "0 ₽"])
+            assert(cost.includes(piece), piece);
+          await shot("cost");
+          await close();
+        }
+      }
       const option = p.locator("button.choice").nth(Number(v));
       await option.click();
-      const commit = p.locator(".commit button");
+      const commit = p.locator(".commit button.primary");
       const box = await commit.boundingBox();
       assert(box.y + box.height < 720, "option clipped " + JSON.stringify(box));
       await commit.click();
@@ -106,7 +160,12 @@ const assert = require("node:assert");
         await p.locator(".caseBody input").first().fill("11");
         assert.equal(
           num(await p.locator(".caseBox b").last().innerText()),
-          6 * 1900 - 180,
+          6 * 1900,
+        );
+        await p.getByLabel("Токенов на входе").fill("1000000");
+        assert.equal(
+          num(await p.locator(".caseBox b").last().innerText()),
+          6 * 1900 - 10,
         );
         await close();
         await p.reload();
@@ -127,7 +186,26 @@ const assert = require("node:assert");
         await p.locator("input[type=search]").fill("");
         await button("Продолжить разбор");
       }
-      for (let i = 0; i < 5; i++) await next(i, path[i], !n);
+      for (let i = 0; i < 5; i++) {
+        const trace = p.locator(".workTrace.compact");
+        await trace.waitFor();
+        const calls = i < 4 && !(i === 2 && path[1] === "0") ? 1 : 0;
+        assert.equal(await trace.locator(".agentStep").count(), calls);
+        assert.equal(await trace.locator(".promptDetails").count(), calls);
+        if (i === 1)
+          assert(
+            (await trace.innerText()).includes(
+              path[0] === "1" ? "Никита Рощин" : "Илья Левин",
+            ),
+          );
+        if (i === 4)
+          assert(
+            (await trace.innerText()).includes(
+              path[3] === "0" ? "Вера Лукина" : "Марк Ли",
+            ),
+          );
+        await next(i, path[i], !n);
+      }
       if (!n) await shot("summary");
       const s = await p.evaluate(() =>
         fetch("/api/state").then((x) => x.json()),
@@ -135,11 +213,103 @@ const assert = require("node:assert");
       const r = s.history[0];
       assert.equal(r.path, path);
       assert.deepStrictEqual(r.result, data.v2.results[path]);
+      const ranked = Object.values(data.v2.results)
+        .filter((o) => o.path !== "manual" && o.ready && o.hours <= 80)
+        .sort(
+          (a, b) =>
+            a.over - b.over ||
+            b.first - a.first ||
+            a.cost - b.cost ||
+            a.hours - b.hours,
+        );
+      const best = ranked[0];
+      assert.equal(best.path, "10100");
+      assert.equal(best.hours, 72);
+      assert.equal(best.over, 0);
+      assert.equal(best.first, 90);
+      assert.equal(best.cost, 509100);
+      assert.equal(
+        await p.locator(".verdict").getAttribute("data-plan"),
+        best.path,
+      );
+      assert.equal(
+        await p.locator(".verdict").getAttribute("data-reviewed"),
+        "32",
+      );
+      assert.equal(
+        await p.locator(".verdict").getAttribute("data-status"),
+        best.path === path ? "match" : "different",
+      );
+      const verdict = await plain(p.locator(".verdict"));
+      if (path === "11000")
+        assert(verdict.includes("6 200 ₽ дешевле"), verdict);
+      if (path === "11100") assert(verdict.includes("3 800 ₽ дороже"), verdict);
+      if (path === "10100")
+        assert(verdict.includes("Жюри выбрало оптимальный план"));
+      if (["11000", "10100", "00100"].includes(path))
+        await shot("verdict" + path);
+
       assert.equal(
         await p.locator("tbody tr:first-child td").nth(2).innerText(),
         r.result.hours + " ч",
       );
       assert(r.events.every((ev) => ev.source !== "codex"));
+      await button("Навыки и контроль");
+      const skills = p.locator(".skillsReport");
+      assert.equal(await skills.locator(".skillsTrail button").count(), 5);
+      assert.equal(
+        await skills.locator(".skillAlert").count(),
+        +path.startsWith("11"),
+      );
+      assert.equal(
+        await skills
+          .locator(".matchRows>div")
+          .nth(+path[0])
+          .getAttribute("class"),
+        "winner",
+      );
+      assert.equal(
+        (await skills.locator("h2").innerText()).includes("Никита освоил"),
+        path[0] === "1",
+      );
+      assert.equal(
+        r.events[1].prompt.includes("Начинающий разработчик"),
+        path[0] === "1",
+      );
+      assert.equal(
+        r.events[3].prompt.includes("дополнительный критерий"),
+        path.startsWith("11"),
+      );
+      assert.equal(
+        await skills.locator(".skillsComparison tbody tr").count(),
+        3,
+      );
+      assert.deepEqual(r.events.at(-1).coaching, r.result.coaching);
+      if (path === "11000") {
+        assert((await skills.innerText()).includes("Никита помог дважды"));
+        await p.pdf({
+          path: "/private/tmp/trk2-example.pdf",
+          preferCSSPageSize: true,
+          printBackground: true,
+        });
+      }
+      if (!n) {
+        await shot("skills");
+        const pdf = await p.pdf({
+          path: "/private/tmp/trk2-skills.pdf",
+          preferCSSPageSize: true,
+          printBackground: true,
+        });
+        assert(pdf.length > 15000);
+        await skills.locator(".skillsTrail button").nth(2).click();
+        await p.locator('.workTrace[data-stage="3"]').waitFor();
+        await button("Навыки и контроль");
+        await skills.locator("button.textbtn").click();
+        await p.locator(".impactTable").waitFor();
+        await button("Команда");
+        await p.locator(".staffCards [data-person='6'] .learned").waitFor();
+        await button("Аналитика");
+      }
       await button("Загрузка");
       const heat = async (a) => {
         const rows = await p
@@ -173,7 +343,7 @@ const assert = require("node:assert");
         await button("Без ИИ");
         await heat(data.v2.results.manual);
         await button("trAIcker");
-        await heat(data.v2.results[data.v2.best]);
+        await heat(best);
       }
       await button("Вклад ИИ");
       const base = data.v2.results.manual;
@@ -188,12 +358,35 @@ const assert = require("node:assert");
           num(await p.locator(".agentMath b").nth(3).innerText()),
           base.rows[j].cost - r.result.rows[j].cost,
         );
-        if (!n && j === 2) await shot("roles");
+        if (j === 2) {
+          const table = p.locator(".coordCompare");
+          assert.equal(await table.locator("tbody tr").count(), 4);
+          const other =
+            data.v2.results[path[0] + (1 - Number(path[1])) + path.slice(2)];
+          const pair = path[1] === "1" ? [other, r.result] : [r.result, other];
+          const costs = (
+            await table
+              .locator("tbody tr")
+              .first()
+              .locator("td")
+              .allTextContents()
+          )
+            .slice(1)
+            .map(num);
+          assert.deepEqual(
+            costs,
+            pair.map((o) => o.cost),
+          );
+          if (!n) {
+            await table.scrollIntoViewIfNeeded();
+            await shot("roles");
+          }
+        }
       }
       await button("Окупаемость");
       const verifyPayback = async (a) => {
-        const cost = 100000 + a.calls * 60 * 3;
-        const net = Math.round((base.labor - a.labor) * 3 * 0.4) - cost;
+        const cost = 100000 + a.ai * 3;
+        const net = 150000 * 3 - cost;
         const result = (
           await p.locator(".analysis .stats strong").allTextContents()
         ).map(num);
@@ -204,11 +397,13 @@ const assert = require("node:assert");
           Math.round(((net * 12 - 600000) * 100) / (600000 + 12 * cost)),
         ]);
       };
+      await p.getByText("Не окупается", { exact: true }).waitFor();
+      await button("Пример с подрядчиком и продажами");
       await verifyPayback(r.result);
       if (!n) {
         await shot("roi");
         await button("trAIcker");
-        await verifyPayback(data.v2.results[data.v2.best]);
+        await verifyPayback(best);
         await p.getByLabel("Команд", { exact: true }).fill("0");
         await p.getByText("Не окупается", { exact: true }).waitFor();
         assert.equal(
@@ -218,12 +413,13 @@ const assert = require("node:assert");
         await p.getByLabel("Поддержка в месяц, ₽").fill("0");
         await p.getByLabel("Внедрение, ₽").fill("0");
         await p.getByText("Нет затрат", { exact: true }).waitFor();
-        await p.getByLabel("Доля времени для других задач, %").fill("120");
+        await p.getByLabel("Дополнительная маржа за запуск, ₽").fill("120");
         assert.equal(
-          await p.getByLabel("Доля времени для других задач, %").inputValue(),
-          "100",
+          await p.getByLabel("Дополнительная маржа за запуск, ₽").inputValue(),
+          "120",
         );
         await button("По умолчанию");
+        await button("Пример с подрядчиком и продажами");
         await button("Жюри");
         await verifyPayback(r.result);
         await button("К доске");
@@ -291,19 +487,7 @@ const assert = require("node:assert");
         );
       const picked = data.v2.results[suggested];
       await readDifference(picked);
-      assert.equal(picked.exposure, r.result.exposure);
-      const candidates = Object.values(data.v2.results).filter(
-        (o) =>
-          o.path !== "manual" &&
-          o.ready &&
-          o.hours <= 80 &&
-          o.over <= r.result.over &&
-          o.exposure === r.result.exposure &&
-          o.first >= r.result.first &&
-          o.cost < r.result.cost,
-      );
-      if (candidates.length)
-        assert.equal(picked.cost, Math.min(...candidates.map((o) => o.cost)));
+      assert.equal(picked.path, best.path);
       if (!n) {
         await shot("better");
         await p.locator(".effectrow").first().scrollIntoViewIfNeeded();
@@ -363,11 +547,31 @@ const assert = require("node:assert");
       await click("Вклад сотрудников");
       await click("Приёмка");
       await p.getByText("Обязательные проверки").waitFor();
+      assert.equal(
+        await p.locator(".acceptMarks i.revision").count(),
+        r.result.failed,
+      );
       await click("Методика");
-      await p.locator("input").last().fill("100000");
-      await p.getByText("При этой ставке", { exact: false }).waitFor();
+      assert(
+        (await plain(p.locator(".workedExample"))).includes(
+          r.result.rows[1].work + " чел.-ч",
+        ),
+      );
+      await p.getByLabel("Рублей за кредит").fill("5");
+      await p
+        .locator(".usageTotal")
+        .getByText("Курс для расчёта", { exact: false })
+        .waitFor();
       await click("Все варианты");
       assert.equal(await p.locator(".picklist tbody tr").count(), 32);
+      const criteria = await p
+        .locator(".picklist .criterion")
+        .allTextContents();
+      assert.equal(criteria.filter((t) => t === "План trAIcker").length, 1);
+      assert.equal(criteria.filter((t) => t === "Опоздание").length, 18);
+      assert.equal(criteria.filter((t) => t === "Выше перегрузка").length, 9);
+      assert.equal(criteria.filter((t) => t === "Больше доработок").length, 2);
+      assert.equal(criteria.filter((t) => t === "Дороже").length, 2);
       await click("Сравнение");
       await click("Рубли");
       await click("Труд");
@@ -385,6 +589,17 @@ const assert = require("node:assert");
         await click("История");
         await p.getByText("Журнал", { exact: true }).first().click();
         await p.locator(".modal summary").first().click();
+        assert.equal(await p.locator(".journalRow").count(), 6);
+        assert(
+          (await p.locator(".journalRow").first().innerText()).includes(
+            "Софья Ким",
+          ),
+        );
+        assert(
+          (await p.locator(".journalRow").first().innerText()).includes(
+            "Запрос trAIcker → ИИ-аналитик",
+          ),
+        );
         await p.keyboard.press("Escape");
         await click("Итоги");
         await p.locator(".stats").waitFor();

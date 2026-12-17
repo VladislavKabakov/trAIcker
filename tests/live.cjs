@@ -27,7 +27,7 @@ const assert = require("node:assert");
     for (const [i, n] of [1, 1, 0, 0, 1].entries()) {
       await p.locator('.decision[data-step="' + (i + 1) + '"]').waitFor();
       await p.locator("button.choice").nth(n).click();
-      await p.locator(".commit button").click();
+      await p.locator(".commit button.primary").click();
     }
     await p.locator(".stats").waitFor();
     const data = await p.evaluate(() =>

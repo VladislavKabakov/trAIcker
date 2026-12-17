@@ -79,7 +79,10 @@ function SprintEditor({ item, d, save, review }) {
       {fixed ? (
         <>
           <p>{v.description}</p>
-          <small>У жюри пять решений и 80 рабочих часов до старта акции</small>
+          <small>
+            Жюри принимает пять решений за команду. ИИ помогает с расчётами, а
+            сотрудники проверяют их и разрешают выпуск.
+          </small>
         </>
       ) : (
         <>
@@ -363,7 +366,7 @@ export function Sprint({ d, go, start, M, update, Avatar, ExtraCase }) {
             19 сотрудников
           </button>
           <button className="muted" onClick={() => go(2)}>
-            <Bot size={21} />4 агента
+            <Bot size={21} />4 ИИ-агента
           </button>
           <button
             className="primary"
@@ -560,8 +563,7 @@ export function Sprint({ d, go, start, M, update, Avatar, ExtraCase }) {
                     <b>{t.title}</b>
                     {scenario && (
                       <span className="promoDetail">
-                        Запустить скидку 20% за 10 рабочих дней и проверить
-                        возвраты
+                        Настроить скидку 20% и возвраты за 10 рабочих дней
                       </span>
                     )}
                     {scenario && (

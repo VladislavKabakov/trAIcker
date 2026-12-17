@@ -81,3 +81,42 @@ class DockerTests(unittest.TestCase):
             patch("agents.available", return_value=True),
         ):
             self.assertEqual(agents.defaults()["agents"][0]["model"], "auto")
+
+
+class ComposeEnvironmentTests(unittest.TestCase):
+    def setUp(self):
+        for item in (
+            patch.dict(os.environ, {}, clear=True),
+            patch.object(launcher.sys, "platform", "darwin"),
+            patch.object(launcher.Path, "home", return_value=launcher.Path("/example")),
+            patch.object(launcher.Path, "exists", return_value=False),
+            patch.object(launcher.Path, "is_socket", return_value=True),
+            patch.object(launcher.shutil, "which", return_value="docker"),
+        ):
+            item.start()
+            self.addCleanup(item.stop)
+
+    def test_colima_only_for_compose(self):
+        with patch("docker_start.subprocess.run") as run:
+            run.return_value.returncode = 0
+            run.return_value.stdout = "default\n"
+            env = launcher.compose_environment()
+            self.assertEqual(env["DOCKER_HOST"], "unix:///example/.colima/default/docker.sock")
+            self.assertNotIn("DOCKER_HOST", os.environ)
+
+    def test_preserve_selected_context(self):
+        with patch("docker_start.subprocess.run") as run:
+            run.return_value.returncode = 0
+            run.return_value.stdout = "desktop-linux\n"
+            self.assertNotIn("DOCKER_HOST", launcher.compose_environment())
+
+    def test_preserve_environment_and_default_socket(self):
+        with patch("docker_start.subprocess.run") as run:
+            for name in ("DOCKER_HOST", "DOCKER_CONTEXT"):
+                with patch.dict(os.environ, {name: "configured"}):
+                    self.assertEqual(launcher.compose_environment(), dict(os.environ))
+            with patch.object(launcher.Path, "exists", return_value=True):
+                self.assertNotIn("DOCKER_HOST", launcher.compose_environment())
+            with patch.object(launcher.Path, "is_socket", return_value=False):
+                self.assertNotIn("DOCKER_HOST", launcher.compose_environment())
+            run.assert_not_called()

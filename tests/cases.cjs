@@ -77,7 +77,7 @@ const assert = require("node:assert/strict");
         .locator(".choice")
         .nth(i % 2)
         .click();
-      await p.locator(".commit button").click();
+      await p.locator(".commit button.primary").click();
     }
     await p.locator(".stats").waitFor();
     await btn("К доске").click();
@@ -100,7 +100,7 @@ const assert = require("node:assert/strict");
         await p.locator(".choice").last().getAttribute("aria-pressed"),
         "true",
       );
-      assert(await p.locator(".commit button").isEnabled());
+      assert(await p.locator(".commit button.primary").isEnabled());
     };
     await btn("К доске").click();
     await btn("Продолжить разбор").click();

@@ -101,7 +101,31 @@ def execute(job, catalog):
     return agents.call(role, path, settings, previous)
 
 
-def attach(compose):
+def compose_environment():
+    """Use a running local Colima only when Docker's default socket is absent."""
+    env = os.environ.copy()
+    endpoint = Path.home() / ".colima/default/docker.sock"
+    if (
+        sys.platform != "darwin"
+        or env.get("DOCKER_HOST")
+        or env.get("DOCKER_CONTEXT")
+        or Path("/var/run/docker.sock").exists()
+        or not endpoint.is_socket()
+        or not shutil.which("docker")
+    ):
+        return env
+    try:
+        context = subprocess.run(
+            ["docker", "context", "show"], capture_output=True, text=True, timeout=5
+        )
+        if context.returncode == 0 and context.stdout.strip() == "default":
+            env["DOCKER_HOST"] = "unix://" + str(endpoint)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return env
+
+
+def attach(compose, env):
     catalog = agents.models()
     cmd = compose + [
         "exec",
@@ -113,7 +137,7 @@ def attach(compose):
         "--relay",
     ]
     with subprocess.Popen(
-        cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd=ROOT
+        cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd=ROOT, env=env
     ) as pipe:
         try:
             pipe.stdin.write(encode(catalog))
@@ -183,11 +207,16 @@ def main():
     else:
         sys.exit("Запустите Docker с Compose и повторите команду.")
     online = not args.offline and logged_in()
-    subprocess.run(
+    env = compose_environment()
+    if env.get("DOCKER_HOST") != os.environ.get("DOCKER_HOST"):
+        print("Подключаемся к Docker через Colima.", flush=True)
+    result = subprocess.run(
         compose + ["up", "--build", "-d", "--force-recreate", "tracker"],
         cwd=ROOT,
-        check=True,
+        env=env,
     )
+    if result.returncode:
+        sys.exit("Compose не запустил трекер. Ошибка Docker указана выше. Проверьте, запущена ли Colima или Docker Desktop.")
     for _ in range(60):
         try:
             with urllib.request.urlopen(URL + "/api/health", timeout=1) as r:
@@ -200,7 +229,7 @@ def main():
         sys.exit("Сервер не ответил. Проверьте логи Compose.")
     if online:
         try:
-            attach(compose)
+            attach(compose, env)
         except (OSError, ValueError, EOFError, KeyboardInterrupt):
             print("Связь с Codex закрыта.")
     print(

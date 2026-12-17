@@ -15,12 +15,12 @@ from simulation import (
     extended,
     extended_matrix,
     routes,
-    rollout_advice,
+    pair_options,
+    coaching,
     people,
     matrix,
     simulate,
     paths,
-    complete,
 )
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -69,10 +69,21 @@ def profiles():
     return result
 
 
+def read_run(body):
+    run = json.loads(body)
+    # Older snapshots priced fictional operations at a flat rate. Keep their
+    # actual hours, wages, events and decisions. The UI prices measured usage.
+    result = run.get("result")
+    if result and "rows" in result:
+        for record in [result, *result["rows"]]:
+            record.update(ai=0, calls=0, cost=record["labor"])
+    return run
+
+
 def history():
     with db() as c:
         return [
-            json.loads(row[0])
+            read_run(row[0])
             for row in c.execute("select body from runs order by updated desc limit 80")
         ]
 
@@ -82,7 +93,7 @@ def load(key):
         row = c.execute("select body from runs where id=?", (key,)).fetchone()
     if not row:
         raise ValueError("Прохождение не найдено")
-    return json.loads(row[0])
+    return read_run(row[0])
 
 
 def save(run):
@@ -128,16 +139,11 @@ def state():
     return dict(
         codex=ag.available(),
         sprint=board,
+        pairs=pair_options(),
         v2=dict(
             results={p: extended(p) for p in routes + ["manual"]},
             plans={
                 p: extended_matrix(p)
-                for n in range(6)
-                for p in sorted({s[:n] for s in routes})
-            },
-            best=rollout_advice(""),
-            advice={
-                p: rollout_advice(p)
                 for n in range(6)
                 for p in sorted({s[:n] for s in routes})
             },
@@ -149,8 +155,6 @@ def state():
         history=history(),
         defaults=ag.defaults(),
         plans={p: matrix(p) for p in prefixes},
-        advice={p: complete(p) for p in prefixes},
-        best=complete(""),
         results={p: simulate(p) for p in paths + ["manual"]},
     )
 
@@ -206,6 +210,7 @@ def prepare(data):
         run = dict(
             id=uuid.uuid4().hex,
             version=2,
+            guidance=True,
             cards={},
             path="",
             events=[],
@@ -221,6 +226,8 @@ def prepare(data):
         return dict(
             id=uuid.uuid4().hex,
             parent=run["id"],
+            inherited=n + 1,
+            guidance=run.get("guidance",False),
             version=run.get("version", 1),
             cards=restore_cards(run, n),
             path=run["path"][:n],
@@ -243,7 +250,8 @@ async def advance(data, ws):
     run, role = prepare(data)
     if role is not None:
         if role >= 4:
-            outcome = extended(rollout_advice(run["path"]))["rows"][role]
+            # Previously completed rows are independent of later choices.
+            outcome = extended(run["path"].ljust(5, "0"))["rows"][role]
             event = dict(role=-1, source="human", text=outcome["reason"], seconds=0)
         elif role == 2 and run["path"][1] == "0":
             event = dict(
@@ -262,6 +270,8 @@ async def advance(data, ws):
             event["decision"] = (
                 "Алина согласовала доплату в 50 ₽. Продавец получит 850 ₽."
             )
+        if run.get("guidance"):
+            event["coaching"] = coaching(run["path"])
         event["id"] = uuid.uuid4().hex
         run["events"].append(event)
     if run.get("version") == 2:

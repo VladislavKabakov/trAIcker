@@ -1,4 +1,16 @@
+import { optimize, comparable, reason, type Outcome } from "./optimizer";
+import { Pairs, SkillsReport } from "./coaching";
 import { Sprint } from "./sprint";
+import {
+  aiName,
+  busyText,
+  DecisionOwner,
+  Team,
+  WorkTrace,
+  Cost,
+  grade,
+  voters,
+} from "./people";
 import React, { useEffect, useState } from "react";
 import { Heatmap, AgentsView, Payback, Figures, defaults } from "./insights";
 import { createRoot } from "react-dom/client";
@@ -36,7 +48,17 @@ import {
   GripVertical,
   ScanSearch,
 } from "lucide-react";
-const cash = (n: number) => Math.round(n).toLocaleString("ru-RU") + " ₽";
+import {
+  rub as cash,
+  smallRub,
+  usage,
+  readRate,
+  CreditSetting,
+  priceRun,
+  priceResult,
+  UsageLine,
+  UsageTotal,
+} from "./pricing";
 const h = (n: number) => n + " ч";
 const diff = (n: number, fmt = h) => (n > 0 ? "+" + fmt(n) : fmt(n));
 const date = (r: any) =>
@@ -59,11 +81,11 @@ const choices = [
   [
     [
       "Поручить расчёт Павлу",
-      "Павел отложит возвраты и подготовит формулу с помощью ИИ, а техлид Илья проверит расчёт.",
+      "Павел (Senior) отложит возвраты и проверит формулу ИИ по договору. Илья примет расчёт.",
     ],
     [
       "Поручить расчёт Никите",
-      "Пока Павел работает над возвратами, Никита рассчитает скидку сам, сверится с ИИ и покажет формулу Павлу.",
+      "Никита (Junior) сам рассчитает скидку и сверится с ИИ. Павел проверит формулу как наставник.",
     ],
   ],
   [
@@ -73,7 +95,7 @@ const choices = [
     ],
     [
       "Подключить ИИ-координатора",
-      "Координатор заранее найдёт, где нужно учесть доплату. Павел проверит его выводы и передаст их Алине.",
+      "Координатор сравнит условия акции и договор. Павел проверит оба варианта, решение примет Алина.",
     ],
   ],
   [
@@ -113,13 +135,6 @@ const questions = [
   "Кому поручить проверку возвратов?",
   "Откуда взять цену товара?",
   "Как запустить акцию?",
-];
-const rules = [
-  "Никита может рассчитать скидку, пока Павел работает над возвратами.",
-  "Если Павел ведёт обе задачи, координатор готовит материалы заранее. Иначе Павел сверяет выплаты с Романом.",
-  "Тимур подключается, если его может подменить Никита или если на проверки нужно хотя бы 14 ч.",
-  "Если Никита уже рассчитывал скидку, он поможет сверить чеки. В остальных случаях система предлагает взять правила из архива.",
-  "Если на запуск осталось хотя бы 15 ч, система предлагает начать с 10% покупателей и понаблюдать за первыми заказами.",
 ];
 const hues = [
   "#ffd2c5",
@@ -178,18 +193,6 @@ function Avatar({ i, size = 40 }: { i: number; size?: number }) {
         strokeLinecap="round"
       />
     </svg>
-  );
-}
-function Agency({ event, d }) {
-  return (
-    <div className="quote">
-      <div className="line">
-        <Bot size={21} />
-        {event.role < 0 ? "Команда" : d.roles[event.role]}
-      </div>
-      <p>{event.text}</p>
-      {event.decision && <small>{event.decision}</small>}
-    </div>
   );
 }
 const columns = ["В очереди", "В работе", "На проверке", "Готово"];
@@ -328,25 +331,39 @@ function ExtraCase({ t, person, run }) {
     manual: hours,
     assisted: Math.ceil(hours / 2),
     review: Math.max(1, Math.floor(hours / 8)),
-    calls: Math.max(1, Math.round(hours / 3)),
+    input: 0,
+    cached: 0,
+    output: 0,
   };
   const [values, set] = useState(() => {
     try {
-      return JSON.parse(localStorage.getItem(key)) || initial;
+      return { ...initial, ...JSON.parse(localStorage.getItem(key)) };
     } catch {
       return initial;
     }
   });
   const [saved, ok] = useState(true);
+  const usageEstimate = usage(
+    {
+      model: "gpt-6-luna",
+      tokens: {
+        input_tokens: +values.input,
+        cached_input_tokens: Math.min(+values.cached, +values.input),
+        output_tokens: +values.output,
+      },
+    },
+    readRate(),
+  );
   const manual = values.manual * person.rate,
     work = +values.assisted + +values.review,
-    total = work * person.rate + values.calls * 60;
+    total = work * person.rate + usageEstimate.amount;
   return (
     <>
       <h3>Сколько стоит работа с ИИ и без него?</h3>
       <Figures
         value={values}
         change={(v) => {
+          v.cached = Math.min(+v.input, +v.cached);
           set(v);
           try {
             localStorage.setItem(key, JSON.stringify(v));
@@ -359,7 +376,9 @@ function ExtraCase({ t, person, run }) {
           ["manual", "Без ИИ, ч", 999],
           ["assisted", "Работа с ИИ, ч", 999],
           ["review", "Проверка результата ИИ, ч", 999],
-          ["calls", "Число операций ИИ", 9999],
+          ["input", "Токенов на входе", 100000000],
+          ["cached", "Из них в кэше", +values.input],
+          ["output", "Токенов на выходе", 100000000],
         ]}
       />
       <div className="caseBox">
@@ -375,8 +394,9 @@ function ExtraCase({ t, person, run }) {
         </div>
       </div>
       <small>
-        Час работы стоит {cash(person.rate)}, одна операция ИИ — 60 ₽.
-        Подставьте свои оценки для одинакового объёма и качества работы.{" "}
+        Час работы стоит {cash(person.rate)}. GPT-6 Luna Standard по указанным
+        токенам ≈ {smallRub(usageEstimate.amount)}. Подставьте свои оценки для
+        одинакового объёма и качества работы.{" "}
         {saved
           ? "Эти значения хранятся только в браузере и не влияют на смету акции."
           : "Браузер не смог сохранить изменения."}
@@ -400,7 +420,7 @@ function CaseView({
   const i = t.stage;
   const n = run ? run.path.length : -1;
   const passed = !!run && (i <= n || !!run.result);
-  const pivot = i > 0 && i <= d.best.length ? i - 1 : -1;
+  const pivot = i > 0 && i <= (run?.version === 2 ? 5 : 3) ? i - 1 : -1;
   const ready = pivot >= 0 && n === pivot && !run?.result;
   const prior = pivot >= 0 && n > pivot;
   const links = cards.filter(
@@ -750,11 +770,15 @@ function Board({
   const step = "Жюри";
   const remaining = 80 - elapsed;
   const prompt = [
-    "За 10 рабочих дней нужно запустить скидку 20% и настроить возвраты. Павел знает правила акции, но уже занят возвратами. Никита свободен, а для расчёта ему нужна помощь Павла.",
+    "На запуск скидки 20% дали 10 рабочих дней. Павел уже занят возвратами. Никита свободен, но его расчёт должен проверить наставник.",
     "Чтобы согласовать доплату в 50 ₽ из бюджета площадки, Алине нужно знать, сколько получит продавец и как отменить выплату при возврате.",
-    "На проверку возвратов Лене нужно " +
-      h(res.queue) +
-      ". Тимур может взять половину, если кто-то подменит его на другой задаче.",
+    p.startsWith("11")
+      ? "trAIcker нашёл расхождение в 1 копейку на контрольном заказе. Лене нужно " +
+        h(res.queue) +
+        " на возвраты, включая 2 ч на сверку по строкам. Тимур может взять половину."
+      : "На проверку возвратов Лене нужно " +
+        h(res.queue) +
+        ". Тимур может взять половину, если кто-то подменит его на другой задаче.",
     "Когда покупатель возвращает только второй товар, сервис предлагает выплатить 400 ₽, хотя в чеке указано 320 ₽. До запуска нужно устранить переплату в 80 ₽.",
     (remaining > 0
       ? "До начала распродажи осталось " + h(remaining) + "."
@@ -805,10 +829,10 @@ function Board({
             <ArrowLeft size={18} /> К доске
           </button>
           <b>
-            BF-100 · {step} · шаг {n + 1} из {total}
+            BF-100 · Чёрная пятница · шаг {n + 1} из {total}
           </b>
           <button onClick={() => detail(n + 1)}>
-            Матрица <Layers size={18} />
+            Матрица и роли <Layers size={18} />
           </button>
         </div>
         <div className="workspace">
@@ -817,6 +841,7 @@ function Board({
               BF-{101 + actual} · {names[n]}
             </div>
             <h2 aria-live="polite">{questions[n]}</h2>
+            <DecisionOwner d={d} index={n} Avatar={Avatar} />
             <p>{prompt[n]}</p>
             {variants.map(([a, b], i) => (
               <button
@@ -837,9 +862,19 @@ function Board({
               </button>
             ))}
             <div className="commit">
-              <span>
-                {selected < 0 ? "Выберите действие" : variants[selected][0]}
-              </span>
+              <div
+                className="voteStrip"
+                aria-label={"Принятые решения жюри — " + letters(p)}
+              >
+                {Array.from({ length: total }, (_, i) => (
+                  <span
+                    key={i}
+                    className={i < n ? "voted" : i === n ? "voting" : ""}
+                  >
+                    {i < n ? "АБ"[+p[i]] : i + 1}
+                  </span>
+                ))}
+              </div>
               <button
                 className="primary"
                 disabled={selected < 0}
@@ -854,8 +889,8 @@ function Board({
           </section>
           <aside>
             <div className="spread">
-              <b>Прошло</b>
-              <b>{elapsed} из 80 ч</b>
+              <b>Прошло {elapsed} из 80 ч</b>
+              <span className="caseCaption">Учебный кейс</span>
             </div>
             <div className="meter">
               <div style={{ width: Math.min(100, elapsed * 1.25) + "%" }} />
@@ -871,33 +906,24 @@ function Board({
               className="completedStage"
               onClick={() => detail(n)}
             >
-              <b>
-                {plan[n].label} · {h(consequence.hours)}
-              </b>
+              <span>
+                <b>
+                  {plan[n].label} · {h(consequence.hours)}
+                </b>
+                <small>
+                  {Object.keys(consequence.staff).length} чел. ·{" "}
+                  {consequence.work} чел.-ч
+                </small>
+              </span>
               <span>
                 {cash(consequence.cost)} <ChevronRight size={17} />
               </span>
             </button>
-            <p className="explain">
-              {n === 0
-                ? "После скидки цены двух товаров снизятся с 600 до 480 ₽ и с 400 до 320 ₽. Покупатель заплатит 800 ₽ вместо 1 000 ₽."
-                : consequence.reason}
-            </p>
-            {n === 4 ? (
-              <div className="checkreceipt">
-                <b>Повторная проверка</b>
-                <div className="spread">
-                  Позиция 1 · 600 ₽ <b>480 ₽</b>
-                </div>
-                <div className="spread">
-                  Позиция 2 · 400 ₽ <b>320 ₽</b>
-                </div>
-                <div className="spread">
-                  Возврат за второй товар <b>320 ₽</b>
-                </div>
+            <WorkTrace stage={n} run={run} d={d} Avatar={Avatar} compact />
+            {n === 4 && (
+              <div className="receiptLine">
+                <ReceiptText size={19} /> По чеку 480 ₽ + 320 ₽ = 800 ₽
               </div>
-            ) : (
-              <Agency event={run.events[n]} d={d} />
             )}
           </aside>
         </div>
@@ -920,7 +946,7 @@ function Board({
             19 сотрудников
           </button>
           <button className="muted" onClick={() => go(2)}>
-            <Bot />4 агента
+            <Bot />4 ИИ-агента
           </button>
           {run && (
             <button
@@ -1021,7 +1047,7 @@ function Board({
               ? "При повторной проверке вернули 320 ₽. Ошибка в 80 ₽ устранена."
               : n === 2 && p[1] === "0"
                 ? "Алина согласовала доплату из бюджета маркетплейса. Продавец получит 850 ₽."
-                : run.events[n].text}
+                : aiName(run.events[n].role) + " · " + run.events[n].text}
           </span>
           <ChevronRight size={17} />
         </button>
@@ -1136,7 +1162,7 @@ function Board({
                     </small>
                     {plan[c.stage]?.agent != null && (
                       <span>
-                        <Bot size={16} /> {d.roles[plan[c.stage].agent]}
+                        <Bot size={16} /> {aiName(plan[c.stage].agent)}
                       </span>
                     )}
                   </div>
@@ -1377,7 +1403,8 @@ function Explore({ a, b, c, people, titles, choose }) {
 
 function App() {
   const [data, set] = useState<any>(),
-    [run, R] = useState<any>(null),
+    [rawRun, R] = useState<any>(null),
+    [price, changePrice] = useState(readRate),
     [tab, T] = useState(0),
     [comparison, preselect] = useState<string | null>(null),
     [modal, M] = useState<any>(null),
@@ -1407,13 +1434,26 @@ function App() {
       window.removeEventListener("keydown", key);
     };
   }, []);
+  const run = React.useMemo(() => priceRun(rawRun, price), [rawRun, price]);
+  const d = React.useMemo(() => {
+    if (!data) return null;
+    const source = run && run.version !== 2 ? data : { ...data, ...data.v2 };
+    const history = data.history.map((r) => priceRun(r, price));
+    const results = Object.fromEntries(
+      Object.entries(source.results).map(([key, res]) => [
+        key,
+        priceResult(res, run?.events || [], price),
+      ]),
+    );
+    return { ...source, history, results, price, changePrice };
+  }, [data, run, price]);
   if (!data) return <main>{error || "Открываем trAIcker…"}</main>;
-  const d = run && run.version !== 2 ? data : { ...data, ...data.v2 };
   const p = run?.path || "",
     n = run ? p.length : -1,
     done = !!run?.result,
     plan = d.plans[p],
-    res = run?.result || d.results[d.advice[p]],
+    res =
+      run?.result || d.results[p.padEnd(run && run.version !== 2 ? 3 : 5, "0")],
     pos = done ? plan.length : n + 1;
   function open(r: any) {
     sessionStorage.removeItem("trAIcker.board");
@@ -1444,7 +1484,7 @@ function App() {
     ws.onmessage = (e) => {
       let v = JSON.parse(e.data);
       if (v.busy != null) {
-        B(d.roles[v.busy] + " готовит результат");
+        B(busyText[v.busy]);
         return;
       }
       received = true;
@@ -1502,7 +1542,8 @@ function App() {
             task: plan[i],
             person,
             row: i < pos ? res.rows[i] : null,
-            event: run?.events[i],
+            run,
+            stage: i,
           }}
         />
       ),
@@ -1601,46 +1642,20 @@ function App() {
           <>
             <Title
               name="Команда"
-              sub="19 сотрудников · 7 ролей · имена вымышлены"
+              sub="19 сотрудников · 7 ролей · учебные профили"
             />
-            <div className="grid3">
-              {d.people.map((a) => (
-                <section key={a.id}>
-                  {person(a.id)}
-                  <p>{a.area}</p>
-                  <small>
-                    {cash(a.rate)}/ч · доступно {a.capacity} ч
-                  </small>
-                  {run && (
-                    <>
-                      <div className="meter">
-                        <div
-                          style={{
-                            width:
-                              Math.min(
-                                100,
-                                (100 *
-                                  stages.reduce(
-                                    (s, r) => s + (r.staff[a.id] || 0),
-                                    0,
-                                  )) /
-                                  a.capacity,
-                              ) + "%",
-                          }}
-                        />
-                      </div>
-                      <small>
-                        На проект потрачено{" "}
-                        {stages.reduce((s, r) => s + (r.staff[a.id] || 0), 0)} ч
-                      </small>
-                    </>
-                  )}
-                </section>
-              ))}
-            </div>
+            <Team {...{ d, stages, run, person, cash }} />
           </>
         )}
-        {tab === 2 && <Settings d={data} set={set} />}
+        {tab === 2 && (
+          <>
+            <Settings d={data} set={set} />
+            <section>
+              <h3>Расчёт стоимости Codex</h3>
+              <CreditSetting price={price} change={changePrice} />
+            </section>
+          </>
+        )}
         {tab === 3 && (
           <>
             <Title name="История" sub="Решения жюри и ответы агентов" />
@@ -1667,7 +1682,7 @@ function App() {
                     onClick={() =>
                       M({
                         title: "Журнал агентов",
-                        body: <Journal r={r} d={d} />,
+                        body: <Journal r={r} d={{ ...data, price }} />,
                       })
                     }
                   >
@@ -1738,7 +1753,7 @@ function App() {
       )}
       {busy && (
         <div className="veil">
-          <section className="loading">
+          <section className="loading" role="status">
             <Loader2 className="spin" />
             {busy}…
           </section>
@@ -1768,35 +1783,120 @@ function Empty({ start }) {
   );
 }
 
-function Detail({ d, task: t, person, row, event }) {
+function ReviewLoad({ d, run, stage }) {
+  if (!run || stage !== run.path.length + 1 || stage > 5) return null;
+  const guards = [
+    [1, 5],
+    [5, 5],
+    [15, 15],
+    [15, 15],
+    [1, 1],
+  ][stage - 1];
+  const gate = [
+    "Сверить доли продавца по каждому товару до сохранения формулы.",
+    "Проверить выплату продавцу и отмену доплаты при возврате.",
+    run.path.startsWith("11")
+      ? "Лена проверит округление на каждой позиции до подсказки ИИ. В план включены ещё 2 чел.-ч."
+      : "Сверить полный и частичный возвраты с чеком. При расхождении остановить выпуск.",
+    "Повторно проверить обе позиции по отдельности.",
+    "Разрешить запуск только после всех обязательных проверок.",
+  ][stage - 1];
+  return (
+    <div className="reviewLoad">
+      <b>Проверка до передачи результата</b>
+      <p>{gate}</p>
+      {guards.map((id, j) => {
+        const path = (run.path + j).padEnd(run.version === 2 ? 5 : 3, "0");
+        if (!path) return null;
+        const stages = d.results[path].rows.slice(0, stage + 1);
+        const used = stages.reduce((s, x) => s + (x.staff[id] || 0), 0);
+        const left = d.people[id].capacity - used;
+        return (
+          <div key={j} className="spread">
+            <span>
+              {"АБ"[j]} · {d.people[id].name}
+            </span>
+            <b className={left < 0 ? "red" : ""}>
+              {left < 0 ? "Сверх лимита " + -left : "Останется " + left} ч
+            </b>
+          </div>
+        );
+      })}
+      <small>
+        Остаток личного лимита после этапа с учётом всех задач сотрудника по
+        акции.
+      </small>
+    </div>
+  );
+}
+function Detail({ d, task: t, person, row, run, stage }) {
+  const vote = stage > 0 && stage <= (run?.version === 2 ? 5 : 3);
+  const pending = !row && vote;
   return (
     <>
+      {vote && <DecisionOwner d={d} index={stage - 1} Avatar={Avatar} />}
+      {row && <Cost row={row} d={d} cash={cash} />}
+      {pending && stage === 1 ? (
+        <Pairs d={d} person={person} />
+      ) : pending && stage === 4 ? (
+        <div className="twins assignment">
+          {[
+            [12, 15],
+            [8, 15],
+          ].map(([owner, review], j) => (
+            <div key={owner}>
+              <small>
+                {"АБ"[j]} · {choices[stage - 1][j][0]}
+              </small>
+              {person(owner)}
+              <small>
+                {grade(owner)} · Проверяет {d.people[review].name}
+              </small>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <div className="twins">
+          <div>
+            <small>Ответственный</small>
+            {person(t.owner)}
+          </div>
+          <div>
+            <small>
+              {stage === 3 && run?.path[2] === "1"
+                ? "Проверяет другие функции"
+                : "Участвует в приёмке"}
+            </small>
+            {person(t.review)}
+          </div>
+        </div>
+      )}
+      {pending && <ReviewLoad d={d} run={run} stage={stage} />}
+      {row && <WorkTrace stage={stage} run={run} d={d} Avatar={Avatar} />}
       <p>{t.desc}</p>
-      <div className="twins">
-        <div>
-          <small>Ответственный</small>
-          {person(t.owner)}
-        </div>
-        <div>
-          <small>Участник приёмки</small>
-          {person(t.review)}
-        </div>
-      </div>
       <h3>Матрица операции</h3>
       <p>{t.rule}</p>
       <p>
-        {t.agent != null && (
+        {pending && stage === 2 ? (
           <>
-            ИИ-агент · {d.roles[t.agent]}
+            ИИ-координатор подключится только при выборе Б.
             <br />
           </>
+        ) : (
+          t.agent != null && (
+            <>
+              {aiName(t.agent)}
+              <br />
+            </>
+          )
         )}
         <b>{t.mode}</b> ·{" "}
         {
           {
-            HITP: "Перед передачей результата его проверяет коллега.",
+            HAM: "Человек ведёт работу и сам принимает решение.",
+            HITP: "Человек задаёт критерий или выполняет часть работы до следующего шага ИИ.",
             HIC: "Окончательное решение принимает ответственный за этап.",
-            HOTL: "Команда вмешивается, если автоматическая проверка выявляет ошибку.",
+            HOTL: "Человек проверяет выборку результатов агента и вмешивается при ошибке.",
           }[t.mode]
         }
       </p>
@@ -1823,16 +1923,7 @@ function Detail({ d, task: t, person, row, event }) {
           этический риск ({t.risks[2]}). Эти оценки в формулу не входят.
         </p>
       </details>
-      {row && (
-        <>
-          <p>{row.reason}</p>
-          <small>
-            Срок этапа — {h(row.hours)}, трудозатраты — {row.work} чел.-ч,
-            стоимость — {cash(row.cost)}.
-          </small>
-        </>
-      )}
-      {event && event.text !== row?.reason && <Agency d={d} event={event} />}
+      {row && <p>{row.reason}</p>}
     </>
   );
 }
@@ -1853,7 +1944,7 @@ function Settings({ d, set }) {
           </p>
           {d.roles.map((t, i) => (
             <div className="quote" key={i}>
-              <b>{t}</b>
+              <b>{aiName(i)}</b>
               <p>{d.defaults.agents[i].instruction}</p>
             </div>
           ))}
@@ -1945,7 +2036,7 @@ function Settings({ d, set }) {
           <section key={i}>
             <div className="line">
               <Bot color="#dc0027" />
-              <b>{d.roles[i]}</b>
+              <b>{aiName(i)}</b>
               <small>{i === 2 ? "По запросу" : ""}</small>
             </div>
             <div className="twins">
@@ -1997,40 +2088,39 @@ function Settings({ d, set }) {
           </section>
         ))}
       </div>
-      <p>
-        Codex получает условия задачи и предыдущие ответы через вашу учётную
-        запись. Если модель не ответит вовремя, трекер покажет подготовленный
-        текст. Источник ответа указан в журнале.
-      </p>
     </>
   );
 }
 function Journal({ r, d }) {
-  return r.events.map((e, i) => (
-    <div key={i}>
-      <Agency d={d} event={e} />
-      <small>
-        {e.source === "codex"
-          ? "Codex"
-          : e.source === "human"
-            ? "Команда"
-            : "Готовый ответ · " + e.reason}{" "}
-        {e.model && " / " + e.model + " · " + e.effort} · {e.seconds} с
-      </small>
-      {e.tokens && (
-        <small>
-          Токены · вход {e.tokens.input_tokens} · из кэша{" "}
-          {e.tokens.cached_input_tokens || 0} · выход {e.tokens.output_tokens}
-        </small>
-      )}
-      {e.prompt && (
-        <details>
-          <summary>Запрос</summary>
-          <p>{e.prompt}</p>
-        </details>
-      )}
-    </div>
-  ));
+  const group = r.version === 2 ? d.v2 : d;
+  return (
+    <>
+      <p>
+        trAIcker формирует запросы автоматически. Действия сотрудников описаны в
+        сценарии, а источник каждого ответа указан под ним.
+      </p>
+      <UsageTotal run={r} price={d.price} />
+      {r.events.map((e, i) => (
+        <div key={e.id || i} className="journalRow">
+          <h3>{group.plans[r.path][i].label}</h3>
+          {i > 0 && i <= r.path.length && (
+            <small>
+              Роль жюри — {d.people[voters[i - 1]].name} ·{" "}
+              {choices[i - 1][+r.path[i - 1]][0]}
+            </small>
+          )}
+          <WorkTrace stage={i} run={r} d={d} Avatar={Avatar} />
+          {e.role >= 0 && (
+            <small>
+              {e.source === "codex" ? "Codex" : "Готовый ответ · " + e.reason}
+              {e.model && " / " + e.model + " · " + e.effort} · {e.seconds} с
+            </small>
+          )}
+          <UsageLine event={e} price={d.price} />
+        </div>
+      ))}
+    </>
+  );
 }
 function ModelStats({ d }) {
   const seen = new Set(),
@@ -2039,7 +2129,7 @@ function ModelStats({ d }) {
     for (const e of r.events) {
       if (e.source !== "codex" || seen.has(e.id)) continue;
       seen.add(e.id);
-      const key = d.roles[e.role] + " / " + e.model + " / " + e.effort;
+      const key = aiName(e.role) + " / " + e.model + " / " + e.effort;
       const x = (stats[key] ??= { n: 0, sec: 0, output: 0 });
       x.n++;
       x.sec += e.seconds;
@@ -2047,6 +2137,11 @@ function ModelStats({ d }) {
     }
   return (
     <section>
+      <UsageTotal
+        run={{ events: d.history.flatMap((r) => r.events) }}
+        price={d.price}
+        all
+      />
       <h3>Ответы Codex по моделям</h3>
       <small>
         Среднее ожидание и сумма выходных токенов. Повторно открытые ответы не
@@ -2064,91 +2159,52 @@ function ModelStats({ d }) {
 function About() {
   return (
     <>
-      <h3>Что сравнивает trAIcker</h3>
+      <h3>Как читать сравнение</h3>
       <p>
-        У команды 10 рабочих дней по 8 часов, чтобы запустить скидку для всех.
-        Сравниваем работу без ИИ, решения жюри и план trAIcker. Сроки и ставки
-        заданы для учебного кейса и не основаны на данных MWS.
+        «Без ИИ» — базовая оценка той же задачи для команды из 19 человек.
+        «Жюри» — результат ваших решений. В колонке «trAIcker» показан итог
+        подбора после голосования. Если подходящего плана нет, для сравнения
+        сохраняем ваш вариант.
       </p>
       <p>
-        Срок складывается из длительности этапов, включая ожидание и
-        исправления. Если два человека работают одновременно по часу, проходит
-        один час, а команда тратит два человеко-часа. Перегрузка показывает,
-        сколько часов каждому не хватило сверх личного лимита, в сумме по
-        команде.
+        В примере используются условные часы, ставки и оценки качества. Они не
+        основаны на данных MWS. Агенты готовят подсказки, а расчёт меняется от
+        решений жюри.
+      </p>
+      <h3>Почему срок и трудозатраты отличаются</h3>
+      <p>
+        Если два сотрудника работают одновременно по часу, проходит час, а
+        оплачиваются два человеко-часа. Время ожидания и исправлений уже входит
+        в срок. «Перегрузка» суммирует часы сверх личного лимита каждого
+        участника.
       </p>
       <p>
-        Умножаем часы каждого сотрудника на его ставку и добавляем по 60 ₽ за
-        условную операцию ИИ. Получаем оценку стоимости работы. Даже если
-        команда освободилась раньше, зарплатные расходы могут остаться прежними.
+        Стоимость работы складывается из часов каждого сотрудника по его ставке
+        и расчётного эквивалента токенов Codex. Подготовка, проверки и
+        исправления входят в часы сотрудников. В альтернативных вариантах
+        используем расход тех же ролей из этого прохождения. Если роль не
+        вызывали, цену её запроса узнать нельзя. Такой запрос в смету не
+        включаем.
       </p>
+      <h3>Как оцениваем качество</h3>
       <p>
-        Сервер проверяет суммы скидки и возвратов на контрольных заказах.
-        Отдельно в сценарии задано, сколько из 20 условных результатов работы
-        требуют доработки. Каждый такой случай снижает приёмку с первого раза на
-        5 процентных пунктов.
-      </p>
-      <p>
-        Агенты предлагают решения, но смету определяет выбор жюри. Число
-        операций ИИ в смете задаёт сценарий. Фактическое время ответа Codex и
-        расход токенов доступны в истории.
+        Сервер проверяет, совпадают ли суммы с ожидаемыми после исправлений.
+        Отдельно оцениваем, сколько работ приняли сразу. Для сравнения сценариев
+        взяли 20 условных работ. Каждая отправленная на доработку снижает
+        приёмку на 5 процентных пунктов.
       </p>
     </>
   );
 }
-type Outcome = {
-  path: string;
-  hours: number;
-  cost: number;
-  over: number;
-  first: number;
-  wait: number;
-  fix: number;
-  exposure?: number;
-  ready: boolean;
-  rows: any[];
-};
-function comparable(a: Outcome, x: Outcome) {
-  return (
-    x.ready &&
-    x.hours <= 80 &&
-    x.first >= a.first &&
-    x.over <= a.over &&
-    x.exposure === a.exposure
-  );
-}
-function shortlist(a: Outcome, results: Record<string, Outcome>) {
-  const options = Object.values(results).filter(
-    (x) =>
-      x.path !== "manual" &&
-      x.path !== a.path &&
-      x.exposure === a.exposure &&
-      x.ready,
-  );
-  const safe = options
-    .filter((x) => comparable(a, x))
-    .sort((x, y) => x.cost - y.cost || x.hours - y.hours);
-  const efficient = safe.filter((x) => x.cost < a.cost);
-  if (efficient.length) return efficient[0];
-  if (a.hours > 80 && safe.length) return safe[0];
-  const improve = safe.filter(
-    (x) =>
-      x.hours <= a.hours &&
-      (x.first > a.first || x.over < a.over || x.hours < a.hours),
-  );
-  if (improve.length) return improve[0];
-  return (
-    options.sort(
-      (x, y) =>
-        Number(y.hours <= 80) - Number(x.hours <= 80) || x.cost - y.cost,
-    )[0] || a
-  );
-}
-
 const vs = (v: number, unit: string) =>
-  v === 0
+  Math.abs(v) < 1e-8
     ? "Без изменений"
-    : (v > 0 ? "+" : "−") + Math.abs(v).toLocaleString("ru-RU") + " " + unit;
+    : (v > 0 ? "+" : "−") +
+      Math.abs(v).toLocaleString("ru-RU", {
+        maximumFractionDigits: unit === "₽" ? 2 : 3,
+      }) +
+      " " +
+      unit;
 function impactHeading(a: Outcome, x: Outcome) {
   if (x.path === a.path) return "Сейчас выбран вариант жюри";
   if (x.hours > 80) return "Опоздание на " + h(x.hours - 80);
@@ -2156,6 +2212,7 @@ function impactHeading(a: Outcome, x: Outcome) {
   if (x.over > a.over) return "Растёт перегрузка команды";
   if (x.exposure !== a.exposure) return "Меняется охват первого запуска";
   if (x.cost < a.cost) return "Можно сэкономить " + cash(a.cost - x.cost);
+  if (x.cost > a.cost) return "Нужна доплата " + cash(x.cost - a.cost);
   if (a.hours > 80) return "Можно успеть к запуску";
   if (x.hours < a.hours) return "Можно выиграть " + h(a.hours - x.hours);
   return x.cost === a.cost
@@ -2198,6 +2255,8 @@ function impactText(a: Outcome, x: Outcome) {
     parts.push("приёмка " + a.first + "% → " + x.first + "%");
   if (x.over !== a.over)
     parts.push("перегрузка " + h(a.over) + " → " + h(x.over));
+  if (x.exposure !== a.exposure)
+    parts.push("охват на старте " + a.exposure + "% → " + x.exposure + "%");
   return parts.join(" · ");
 }
 function ExplainDelta({ r, a, x, people }) {
@@ -2263,7 +2322,7 @@ function ExplainDelta({ r, a, x, people }) {
         </div>
         <div>
           <span>
-            ИИ · {from.calls} → {r.calls} операций по 60 ₽
+            Codex · {from.calls} → {r.calls} ответов с данными о токенах
           </span>
           <b>{vs(aiCost, "₽")}</b>
         </div>
@@ -2289,7 +2348,8 @@ function WhatIf({
 }) {
   const [candidate, select] = useState(initial);
   const x: Outcome = d.results[candidate],
-    target = shortlist(a, d.results);
+    selection = optimize<Outcome>(a, d.results),
+    target = selection.plan;
   const changes = Array.from(candidate)
     .map((bit, i) => (bit === a.path[i] ? -1 : i))
     .filter((i) => i >= 0);
@@ -2304,7 +2364,7 @@ function WhatIf({
     }))
     .filter((r) => r.dc || r.dt || r.dw || r.df);
   const peak = Math.max(1, ...rows.map((r) => Math.abs(r.dc)));
-  const eligible = comparable(a, x);
+  const eligible = comparable(a, x) && x.cost <= a.cost;
   const metrics = [
     ["Затраты", cash(a.cost), cash(x.cost), vs(x.cost - a.cost, "₽")],
     ["Срок", h(a.hours), h(x.hours), vs(x.hours - a.hours, "ч")],
@@ -2363,14 +2423,17 @@ function WhatIf({
           <div className="spread">
             <small>● Выбор жюри</small>
             <button className="textbtn" onClick={() => select(target.path)}>
-              Показать альтернативу <ArrowRight size={16} />
+              {selection.feasible ? "План trAIcker" : "Выбор жюри"}{" "}
+              <ArrowRight size={16} />
             </button>
           </div>
         </section>
         <section className="impactTable">
           <div className="kicker">
             {letters(candidate)} ·{" "}
-            {eligible ? "Ограничения соблюдены" : "Что придётся учесть"}
+            {selection.feasible && candidate === target.path
+              ? "План trAIcker"
+              : "Сравнение с жюри"}
           </div>
           <h3>{impactHeading(a, x)}</h3>
           <table>
@@ -2406,6 +2469,7 @@ function WhatIf({
                   x.exposure !== a.exposure
                     ? "Охват при старте изменился."
                     : "",
+                  x.cost > a.cost ? "Расходы превышают смету жюри." : "",
                   !x.ready ? "Выпуск заблокирован." : "",
                 ]
                   .filter(Boolean)
@@ -2453,21 +2517,40 @@ function WhatIf({
   );
 }
 
-function launchReason(result) {
-  const available = 80 - result.hours + result.rows.at(-1).hours;
-  if (available < 8)
-    return (
-      "Даже при одновременном запуске команда опоздает на " +
-      h(8 - available) +
-      ". Запуск в два этапа добавит ещё " +
-      h(result.path[2] === "1" ? 7 : 5) +
-      "."
-    );
-  return (
-    "До распродажи " +
-    h(available) +
-    ". Для поэтапного запуска trAIcker закладывает 15 ч с учётом наблюдения за первыми заказами."
-  );
+function planReason(c, i) {
+  const alt = c.path[i] === "1";
+  switch (i) {
+    case 0:
+      return alt
+        ? "Никита рассчитывает скидку параллельно с работой Павла над возвратами. Павел проверяет формулу."
+        : "Павел готовит расчёт, Илья проверяет формулу. Этот вариант не требует исправления округления на этапе разработки.";
+    case 1:
+      return alt
+        ? "Координатор сокращает время Павла на сверку с 4 ч до 1 ч. В расчёт входят и дальнейшие проверки."
+        : "Роман и Павел сверяют условия сами. На согласовании меньше исправлений.";
+    case 2:
+      return alt
+        ? "Лена проверяет оба возврата за " +
+            h(c.queue) +
+            ". Тимуру не нужна подмена."
+        : "Лена и Тимур проверяют возвраты параллельно. На подмену Тимура уходит " +
+            (c.trained ? "2 ч работы Никиты." : "6 ч работы Артёма.");
+    case 3:
+      return alt
+        ? "Марк берёт условия из архива на дату заказа. На исправление отведено " +
+            h(c.rows[4].hours) +
+            "."
+        : "Вера сохраняет цену по чеку. На сверку Павлу нужно " +
+            (c.trained ? "4 ч с помощью Никиты." : "9 ч.");
+    case 4:
+      return (
+        "В момент запуска скидка доступна " +
+        c.exposure +
+        "% покупателей. На выпуск нужно " +
+        h(c.rows[5].hours) +
+        "."
+      );
+  }
 }
 
 function Report({ r, d, open, go, replay, current, comparison }) {
@@ -2480,16 +2563,18 @@ function Report({ r, d, open, go, replay, current, comparison }) {
   }, [page]);
   const a = r.result,
     b = d.results.manual,
-    c = d.results[d.best],
     p = r.path;
-  const target = shortlist(a, d.results);
-  const [alternate, A] = useState(comparison || target.path);
+  const search = optimize<any>(a, d.results);
+  const c = search.plan;
+  const { feasible, matched } = search;
+  const [alternate, A] = useState<string | null>(comparison || null);
+  const alternative = alternate ?? c.path;
   function compare(path: string) {
     A(path);
     P(7);
   }
   const cols = [b, a, c],
-    titles = ["Без ИИ", "Жюри", "trAIcker"];
+    titles = ["Без ИИ", "Жюри", feasible ? "trAIcker" : "Без замены"];
   const steps = names.slice(0, p.length);
   const alts = steps.map(
     (_, i) => d.results[p.slice(0, i) + (1 - Number(p[i])) + p.slice(i + 1)],
@@ -2536,7 +2621,7 @@ function Report({ r, d, open, go, replay, current, comparison }) {
       <div className="reportNav">
         {[
           [0, 1, 2, 7, 5, 3],
-          [6, 8, 9, 10, 4],
+          r.version === 2 ? [6, 8, 11, 9, 10, 4] : [6, 8, 9, 10, 4],
         ].map((group, j) => (
           <div className="tabs" key={j}>
             <span className="kicker">{j ? "Анализ" : "Проект"}</span>
@@ -2560,6 +2645,7 @@ function Report({ r, d, open, go, replay, current, comparison }) {
                     "Загрузка",
                     "Вклад ИИ",
                     "Окупаемость",
+                    "Навыки и контроль",
                   ][i]
                 }
               </button>
@@ -2567,20 +2653,22 @@ function Report({ r, d, open, go, replay, current, comparison }) {
           </div>
         ))}
       </div>
+      {page === 11 && <SkillsReport {...{ r, d, choose, compare, Avatar }} />}
       {page === 8 && (
         <Heatmap
+          titles={titles}
           cols={cols}
           people={d.people}
           avatar={(i) => <Avatar i={i} size={27} />}
         />
       )}
       {page === 9 && <AgentsView {...{ r, d, choose, compare }} />}
-      {page === 10 && <Payback {...{ cols, v, V, mode, setMode }} />}
-      {page === 7 && <WhatIf {...{ a, d, replay, initial: alternate }} />}
+      {page === 10 && <Payback {...{ cols, v, V, mode, setMode, titles }} />}
+      {page === 7 && <WhatIf {...{ a, d, replay, initial: alternative }} />}
       {page === 0 && (
         <>
-          <div className="kicker" style={{ marginBottom: 8 }}>
-            Выбор жюри по сравнению с работой без ИИ · расчёт по условиям кейса
+          <div className="compareIntro">
+            Результат жюри по сравнению с работой без ИИ
           </div>
           <div className="stats">
             {[
@@ -2600,42 +2688,53 @@ function Report({ r, d, open, go, replay, current, comparison }) {
           </div>
           <div className="report heroStats">
             <Charts {...{ cols, labels: titles, choose }} />
-            <section className="insight">
-              <div className="kicker">Сравнение с планом trAIcker</div>
+            <section
+              className="insight verdict"
+              data-plan={feasible ? c.path : ""}
+              data-reviewed={search.count}
+              data-status={
+                !feasible ? "blocked" : matched ? "match" : "different"
+              }
+            >
+              <div className="kicker">
+                trAIcker · проверено {search.count} вариантов
+              </div>
               <h3>
-                {a.cost === c.cost
-                  ? "Затраты совпали"
-                  : (a.cost < c.cost ? "Дешевле на " : "Дороже на ") +
-                    cash(Math.abs(a.cost - c.cost))}
+                {!feasible
+                  ? "Нет плана в пределах 80 ч"
+                  : matched
+                    ? "Жюри выбрало оптимальный план"
+                    : "Запуск за " + h(c.hours) + " из 80"}
               </h3>
-              {p === c.path ? (
-                <p>Жюри выбрало тот же порядок работы, что и trAIcker.</p>
-              ) : (
+              {feasible && (
                 <>
+                  <b className="planLetters">{letters(c.path)}</b>
                   <p>
-                    {a.hours === c.hours
-                      ? "Оба варианта занимают " + h(a.hours)
-                      : "По решению жюри акция стала доступна всем на " +
-                        h(Math.abs(a.hours - c.hours)) +
-                        (a.hours < c.hours ? " раньше" : " позже")}
-                    .{" "}
-                    {a.failed === c.failed
-                      ? "В обоих вариантах с первого раза принято " +
-                        a.first +
-                        "% работ."
-                      : "Без доработок приняли " +
-                        (20 - a.failed) +
-                        " из 20 работ, по плану trAIcker — " +
-                        (20 - c.failed) +
-                        "."}
+                    {matched
+                      ? "Запуск за " + h(c.hours) + ". "
+                      : a.cost > c.cost
+                        ? "На " +
+                          cash(a.cost - c.cost) +
+                          " дешевле плана жюри. "
+                        : a.cost < c.cost
+                          ? "На " +
+                            cash(c.cost - a.cost) +
+                            " дороже плана жюри. "
+                          : "Затраты совпали. "}
+                    {c.over
+                      ? "Перегрузка — " + h(c.over)
+                      : a.over
+                        ? "Перегрузка снизилась с " + h(a.over) + " до нуля"
+                        : "Без перегрузки"}
+                    . С первого раза принято {c.first}% работ.
+                    {c.exposure !== a.exposure
+                      ? " Охват на старте — " +
+                        c.exposure +
+                        "% вместо " +
+                        a.exposure +
+                        "%."
+                      : ""}
                   </p>
-                  {a.exposure !== c.exposure && (
-                    <small>
-                      {a.exposure === 100
-                        ? "Жюри открыло скидку сразу всем, а trAIcker предлагал начать с 10% покупателей."
-                        : "Жюри начало с 10% покупателей, а trAIcker предлагал открыть скидку сразу всем."}
-                    </small>
-                  )}
                 </>
               )}
               <button className="primary" onClick={() => P(2)}>
@@ -2643,20 +2742,37 @@ function Report({ r, d, open, go, replay, current, comparison }) {
               </button>
             </section>
           </div>
-          <button className="diagnosis" onClick={() => compare(target.path)}>
+          <p className="planNote">
+            {feasible ? (
+              <>
+                Из {search.count} вариантов {search.valid} проходят все проверки
+                и укладываются в 80 ч. В приоритете минимальная перегрузка,
+                затем доля работ, принятых с первого раза. Если эти показатели
+                совпадают, trAIcker выбирает самый дешёвый план.
+              </>
+            ) : (
+              "Ни один вариант не выполнил все условия. В таблице сохранён выбор жюри."
+            )}
+          </p>
+          <button
+            className="diagnosis"
+            onClick={() => (matched || !feasible ? P(5) : compare(c.path))}
+          >
             <div>
               <b>
-                {comparable(a, target)
-                  ? target.cost < a.cost
-                    ? "Как снизить затраты"
-                    : "Что даст доплата"
-                  : "Компромисс"}{" "}
-                · {changeLabel(a, target)}
+                {matched || !feasible
+                  ? "Как прошёл отбор"
+                  : "Что поменять · " + changeLabel(a, c)}
               </b>
-              <span>{impactText(a, target)}</span>
+              <span>
+                {matched || !feasible
+                  ? "Сравните сроки, затраты и причины исключения каждого варианта."
+                  : "План trAIcker по сравнению с жюри · " + impactText(a, c)}
+              </span>
             </div>
             <strong>
-              Что изменить <ArrowRight size={19} />
+              {matched || !feasible ? "Все варианты" : "Что изменить"}{" "}
+              <ArrowRight size={19} />
             </strong>
           </button>
           <div className="report below">
@@ -2679,7 +2795,7 @@ function Report({ r, d, open, go, replay, current, comparison }) {
                     "Исправления",
                     "Перегрузка",
                     "С первого раза",
-                    "Затраты на ИИ",
+                    "Codex, оценка",
                   ].map((k, i) => {
                     const key = [
                       "hours",
@@ -2696,13 +2812,17 @@ function Report({ r, d, open, go, replay, current, comparison }) {
                         <td>{k}</td>
                         {cols.map((x, j) => (
                           <td key={j}>
-                            {[1, 7].includes(i)
-                              ? cash(x[key])
-                              : i === 6
-                                ? x[key] + "%"
-                                : [2, 5].includes(i)
-                                  ? x[key] + " чел.-ч"
-                                  : h(x[key])}
+                            {i === 7
+                              ? x.unknown || x.unobserved
+                                ? smallRub(x.ai) + " *"
+                                : smallRub(x.ai)
+                              : i === 1
+                                ? cash(x[key])
+                                : i === 6
+                                  ? x[key] + "%"
+                                  : [2, 5].includes(i)
+                                    ? x[key] + " чел.-ч"
+                                    : h(x[key])}
                           </td>
                         ))}
                       </tr>
@@ -2710,6 +2830,11 @@ function Report({ r, d, open, go, replay, current, comparison }) {
                   })}
                 </tbody>
               </table>
+              <small>
+                Часы и ставки заданы в кейсе. Для Codex берём токены из журнала.{" "}
+                {cols.some((x) => x.unknown || x.unobserved) &&
+                  "* Запросы без данных о расходе исключены."}
+              </small>
             </section>
             <section className="insight">
               <div className="kicker">
@@ -2798,7 +2923,11 @@ function Report({ r, d, open, go, replay, current, comparison }) {
                       <td>{h(y.wait)}</td>
                       <td>{h(y.fix)}</td>
                       <td>{cash(y.labor)}</td>
-                      <td>{cash(y.ai)}</td>
+                      <td>
+                        {y.unknown || y.unobserved
+                          ? "Нет данных"
+                          : smallRub(y.ai)}
+                      </td>
                       <td>{cash(y.cost)}</td>
                     </tr>
                   );
@@ -2810,25 +2939,7 @@ function Report({ r, d, open, go, replay, current, comparison }) {
               {diff(a.rows[idx].hours - b.rows[idx].hours)} и{" "}
               {diff(a.rows[idx].cost - b.rows[idx].cost, cash)}
             </p>
-            <p className="explain">
-              Команда потратила {a.rows[idx].work} чел.-ч.{" "}
-              {a.rows[idx].calls > 0 && (
-                <>
-                  В смету также входят операции ИИ ({a.rows[idx].calls} × 60 ₽).
-                </>
-              )}
-            </p>
-            <details>
-              <summary>Вклад сотрудников</summary>
-              {Object.entries(a.rows[idx].staff).map(
-                ([k, v]: [string, number]) => (
-                  <p key={k}>
-                    {d.people[k].name} · {v} ч × {cash(d.people[k].rate)} ={" "}
-                    {cash(v * d.people[k].rate)}
-                  </p>
-                ),
-              )}
-            </details>
+            <Cost row={a.rows[idx]} d={d} cash={cash} />
           </section>
           <section className="stagecard">
             <div className="phase-head">
@@ -2843,55 +2954,37 @@ function Report({ r, d, open, go, replay, current, comparison }) {
               </div>
             </div>
             <p>{d.plans[p][idx].rule}</p>
-            {r.events[idx] && r.events[idx].text !== a.rows[idx].reason && (
-              <Agency event={r.events[idx]} d={d} />
-            )}
+            <WorkTrace stage={idx} run={r} d={d} Avatar={Avatar} />
           </section>
         </>
       )}
       {page === 2 && (
         <>
           <p>
-            Каждая карточка показывает, как изменятся срок и стоимость всего
-            проекта, если поменять только одно решение жюри.
+            План trAIcker учитывает решения вместе. Внизу каждой карточки
+            показан эффект от замены только одного решения жюри. Эти суммы
+            нельзя складывать.
           </p>
           <div className="grid3">
             {steps.map((name, i) => {
               const alt = alts[i],
-                rec = +d.advice[p.slice(0, i)][i];
+                rec = +c.path[i];
               return (
                 <section key={i} className="reason">
                   <div className="kicker">
                     {i + 1} / {name}
                   </div>
                   <h3>{choices[i][+p[i]][0]}</h3>
+                  <small>Роль жюри — {d.people[voters[i]].name}</small>
                   <p>{a.rows[i + 1].reason}</p>
                   <small>
-                    {rec === +p[i]
-                      ? "Выбор совпал с советом trAIcker"
-                      : "Совет trAIcker · " + choices[i][rec][0]}
+                    {!feasible
+                      ? "План в заданных пределах не найден"
+                      : rec === +p[i]
+                        ? "В плане trAIcker тот же выбор"
+                        : "План trAIcker · " + choices[i][rec][0]}
                   </small>
-                  <p>
-                    {
-                      [
-                        "Павел уже занят возвратами. Если формулу напишет Никита, обе задачи можно вести одновременно.",
-                        a.trained
-                          ? "Никита взял на себя расчёт, поэтому Павел может встретиться с Романом через 2 ч."
-                          : "Встречи с Павлом придётся ждать 5 ч. За это время координатор может подготовить материалы.",
-                        a.trained
-                          ? "Никита знаком с формулой скидки, поэтому ему хватит 2 ч, чтобы подменить Тимура."
-                          : a.queue >= 14
-                            ? "На проверки нужно 14 ч. При такой очереди система предлагает разделить работу, даже если на подмену уйдёт 6 ч."
-                            : "Артёму нужно 6 ч на подмену Тимура, а у Лены всего " +
-                              h(a.queue) +
-                              " проверок.",
-                        a.trained
-                          ? "Никита знаком с формулой и может помочь со сверкой чеков."
-                          : "Если брать суммы из чека, сверять их придётся Павлу. Расчёт по архиву может взять на себя Марк.",
-                        launchReason(a),
-                      ][i]
-                    }
-                  </p>
+                  {feasible && <p>{planReason(c, i)}</p>}
                   <div className="bottom">
                     <small>
                       Альтернатива · {choices[i][1 - Number(p[i])][0]}
@@ -2922,6 +3015,17 @@ function Report({ r, d, open, go, replay, current, comparison }) {
       )}
       {page === 3 && (
         <>
+          <div className="acceptIntro">
+            <ShieldCheck size={26} />
+            <div>
+              <b>{a.ready ? "Илья разрешил запуск" : "Запуск приостановлен"}</b>
+              <small>
+                {a.ready
+                  ? "После исправлений суммы совпали с чеком. Приёмка с первого раза показывает, как часто требовались доработки."
+                  : "Команда должна исправить расхождения и повторить проверку."}
+              </small>
+            </div>
+          </div>
           <div className="twins">
             <section>
               <h3>Обязательные проверки</h3>
@@ -2938,11 +3042,19 @@ function Report({ r, d, open, go, replay, current, comparison }) {
             </section>
             <section>
               <h3>Приёмка с первого раза</h3>
-              <p>
-                В учебной модели из 20 работ без доработок приняли{" "}
-                {20 - a.failed} ({a.first}%). Это отдельная оценка, которая не
-                зависит от числа пройденных проверок.
-              </p>
+              <div className="acceptCount">
+                <strong>{a.first}%</strong> · {20 - a.failed} из 20 работ
+              </div>
+              <div className="acceptMarks" aria-hidden>
+                {Array.from({ length: 20 }, (_, i) => (
+                  <i key={i} className={i < 20 - a.failed ? "" : "revision"} />
+                ))}
+              </div>
+              <small>
+                Зелёным отмечены работы, принятые сразу, оранжевым — после
+                исправлений. Для сравнения вариантов в кейсе задано 20 условных
+                работ.
+              </small>
               {a.failed > 0 && (
                 <p>
                   На доработку вернулись работы на этапах{" "}
@@ -2975,8 +3087,8 @@ function Report({ r, d, open, go, replay, current, comparison }) {
         <section>
           <h3>Все варианты по возрастанию затрат</h3>
           <p className="explain">
-            Нажмите на вариант, чтобы сравнить его с выбором жюри. Знак (!)
-            означает опоздание.
+            Нажмите на вариант для сравнения с жюри. В последней колонке указана
+            первая причина исключения из отбора.
           </p>
           <table className="picklist">
             <thead>
@@ -2987,6 +3099,7 @@ function Report({ r, d, open, go, replay, current, comparison }) {
                 <th>Разница с жюри</th>
                 <th>Перегрузка</th>
                 <th>С первого раза</th>
+                <th>Отбор</th>
               </tr>
             </thead>
             <tbody>
@@ -3003,7 +3116,7 @@ function Report({ r, d, open, go, replay, current, comparison }) {
                         {letters(x.path)} <ArrowUpRight size={15} />
                       </button>{" "}
                       {p === x.path ? " · Жюри" : ""}
-                      {x.path === d.best ? " · trAIcker" : ""}
+                      {feasible && x.path === c.path ? " · trAIcker" : ""}
                     </td>
                     <td>
                       {h(x.hours)}
@@ -3013,6 +3126,7 @@ function Report({ r, d, open, go, replay, current, comparison }) {
                     <td>{diff(x.cost - a.cost, cash)}</td>
                     <td>{h(x.over)}</td>
                     <td>{x.first}%</td>
+                    <td className="criterion">{reason(x, c)}</td>
                   </tr>
                 ))}
             </tbody>
@@ -3027,23 +3141,52 @@ function Report({ r, d, open, go, replay, current, comparison }) {
       {page === 4 && (
         <section>
           <About />
-          <h3>Как выбираем альтернативу после выпуска</h3>
+          <div className="workedExample">
+            <b>Ваш пример · разработка</b>
+            <p>
+              {h(a.rows[1].hours)} по календарю, {a.rows[1].work} чел.-ч
+              суммарно. По ставкам {Object.keys(a.rows[1].staff).length}{" "}
+              сотрудников получается {cash(a.rows[1].labor)}. Ещё{" "}
+              {smallRub(a.rows[1].ai)} приходится на Codex. Всего{" "}
+              {cash(a.rows[1].cost)}.
+            </p>
+            <button className="textbtn" onClick={() => choose(1)}>
+              Разобрать стоимость разработки <ArrowRight size={16} />
+            </button>
+          </div>
+          <h3>Как trAIcker выбирает план после голосования</h3>
           <p>
-            Сравниваем варианты с тем же охватом при старте и успешными
-            проверками. Сначала ищем самый дешёвый способ уложиться в 80 ч без
-            роста перегрузки и числа доработок. Если снизить затраты не
-            получается, показываем, что можно улучшить за доплату или какое
-            ограничение придётся снять.
+            Из {search.count} вариантов {search.valid} проходят все обязательные
+            проверки и укладываются в 80 ч. Критерии одинаковы для всех, в том
+            числе для варианта жюри.
           </p>
-          <h3>План trAIcker до запуска · {letters(d.best)}</h3>
-          <p>
-            До запуска trAIcker применяет правила по порядку. Сравнить
-            результаты всех вариантов можно после прохождения.
-          </p>
-          {rules.slice(0, p.length).map((s) => (
-            <p key={s}>{s}</p>
+          {feasible && (
+            <>
+              <p>
+                Сначала оставляем варианты с минимальной перегрузкой (
+                {h(c.over)}). Таких вариантов осталось {search.balanced}. Затем
+                выбираем те, где с первого раза приняли больше всего работ (
+                {c.first}%). В финале осталось {search.quality}.
+              </p>
+              <p>
+                Из них выбираем самый дешёвый план. При равной стоимости
+                выигрывает более быстрый.{" "}
+                {c.exposure
+                  ? "Охват на старте может отличаться от выбора жюри."
+                  : ""}
+              </p>
+              <p>
+                Итоговый план · {letters(c.path)} · {cash(c.cost)} ·{" "}
+                {h(c.hours)}.
+              </p>
+            </>
+          )}
+          <h3>Как учтены запросы к Codex</h3>
+          <UsageTotal run={r} price={d.price} />
+          <CreditSetting price={d.price} change={d.changePrice} />
+          {r.events.map((event, i) => (
+            <UsageLine key={i} event={event} price={d.price} />
           ))}
-          <Economy a={a} b={b} v={v} V={V} />
           <button
             className="secondary"
             onClick={() => {
@@ -3055,47 +3198,6 @@ function Report({ r, d, open, go, replay, current, comparison }) {
           </button>
         </section>
       )}
-    </>
-  );
-}
-function Economy({ a, b, v, V }) {
-  const { one, rate } = v;
-  const gain = b.cost - a.labor - rate * a.calls;
-  return (
-    <>
-      <h3>Сколько стоит один запуск</h3>
-      <p>
-        Здесь считаем, что всё освободившееся время пойдёт на другие задачи, а
-        поддержка не потребует дополнительных расходов.
-      </p>
-      <Figures
-        value={v}
-        change={V}
-        fields={[
-          ["one", "Внедрение, ₽", 1000000000],
-          ["rate", "Операция ИИ с инфраструктурой, ₽", 1000000],
-        ]}
-      />
-      <p>
-        {gain > 0 ? (
-          <>
-            При ставке {cash(+rate)} за операцию команда сэкономит {cash(gain)}{" "}
-            за запуск.{" "}
-            {+one > 0 && (
-              <>Число запусков до окупаемости — {Math.ceil(one / gain)}.</>
-            )}
-          </>
-        ) : (
-          <>
-            При этой ставке{" "}
-            {gain === 0
-              ? "оба варианта стоят одинаково."
-              : "работа с ИИ дороже на " + cash(-gain) + " за запуск."}
-          </>
-        )}{" "}
-        Затраты сравняются при цене около {cash((b.cost - a.labor) / a.calls)}{" "}
-        за операцию.
-      </p>
     </>
   );
 }

@@ -82,7 +82,8 @@ class Audit(unittest.TestCase):
                         self.assertGreater(work, 0)
                         headroom[int(employee)] -= work
                         labor += snapshot["people"][int(employee)]["rate"] * work
-                    total = labor + 60 * row["calls"]
+                    self.assertEqual((row["calls"],row["ai"]), (0,0))
+                    total = labor
                     self.assertEqual(total, row["cost"])
                     gross += total
                     elapsed += row["hours"]
@@ -155,3 +156,25 @@ class Audit(unittest.TestCase):
                 [x["source"] for x in r["events"][:4]], ["record"] * 3 + ["codex"]
             )
             self.assertTrue(r["result"]["ready"])
+
+    def test_usage_includes_rejected_output_and_all_turns(self):
+        lines = [
+            json.dumps(dict(type="turn.completed",usage=dict(input_tokens=20,cached_input_tokens=5,output_tokens=2))),
+            json.dumps(dict(type="turn.completed",usage=dict(input_tokens=8,cached_input_tokens=0,output_tokens=1)))
+        ]
+        with patch.object(agents,"available",lambda:True), patch.object(
+            agents.subprocess,"run",return_value=subprocess.CompletedProcess([],0,"\n".join(lines))
+        ):
+            e=agents.call(0,"",agents.defaults(),"")
+        self.assertEqual(e["source"],"record")
+        self.assertEqual(e["turns"],2)
+        self.assertEqual(e["tokens"],dict(input_tokens=28,cached_input_tokens=5,output_tokens=3))
+
+    def test_legacy_flat_charges_do_not_reappear(self):
+        snapshot = sim.extended("11100")
+        snapshot["cost"]+=660
+        snapshot["rows"][1].update(ai=660,calls=11,cost=snapshot["rows"][1]["labor"]+660)
+        r=server.read_run(json.dumps(dict(result=snapshot)))["result"]
+        self.assertEqual(r["cost"],r["labor"])
+        self.assertEqual(r["rows"][1]["ai"],0)
+        self.assertEqual(r["rows"][1]["cost"],r["rows"][1]["labor"])

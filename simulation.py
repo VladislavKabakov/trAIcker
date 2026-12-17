@@ -112,8 +112,17 @@ def matrix(path):
         if i == 1 and path.startswith("1"):
             owner, review = 6, 5
             rule = "Никита рассчитывает скидку самостоятельно, затем сверяет ответ с ИИ и показывает расчёт Павлу."
+        if i == 1 and path.startswith("0"):
+            mode = "HIC"
+            rule = "ИИ предлагает формулу. Павел сверяет обе суммы с договором, Илья утверждает расчёт."
+        if i == 3 and path.startswith("11"):
+            mode = "HITP"
+            rule = "Лена сначала рассчитывает скидку на заказе с копейками. После ответа агента она сверяет с чеком каждую строку."
         if i == 2 and len(path) > 1 and path[1] == "0":
             agent = None
+            mode = "HAM"
+        if i == 4:
+            mode = "HAM"
         if i == 1 and not path:
             owner = 1
             review = 5
@@ -160,28 +169,55 @@ def checks():
     return [dict(name=n, ok=ok) for n, ok in cases]
 
 
+def coaching(prefix):
+    """Case facts known at this point, never inferred from live model prose."""
+    learner = prefix.startswith("1")
+    # Extra exercise: application of the same 20% discount to each line vs
+    # to the whole receipt, in kopecks, with commercial rounding.
+    lines = (60002, 40002)
+    def discount(price):
+        return (price * 20 + 50) // 100
+    by_line = sum(discount(v) for v in lines)
+    by_order = discount(sum(lines))
+    # In this branch the simulated review accepted the coordinator's
+    # whole-order rule without specifying line-level allocation.
+    missed = prefix.startswith("11") and by_order != by_line
+    split = len(prefix) >= 3 and prefix[2] == "0"
+    receipt = len(prefix) >= 4 and prefix[3] == "0"
+    return dict(
+        learned=learner,
+        assistedQA=learner and split,
+        assistedRefund=learner and receipt,
+        missed=missed,
+        extraQA=2 if missed else 0,
+        rounding=dict(lines=list(lines), byLine=by_line, byOrder=by_order) if missed else None,
+        # The control activates before the next agent call.
+        reviewed=missed and len(prefix)>=3,
+    )
+
+
 def simulate(path):
     if path != "manual" and (len(path) != 3 or set(path) - set("01")):
         raise ValueError("Ожидаются три решения")
     ai = path != "manual"
     junior, coord, serial = map(int, path if ai else "000")
+    training = coaching(path if ai else "")
     rows = []
     loads = [0] * 19
 
-    def add(hours, staff, wait, fix, calls, reason, failed=0):
+    def add(hours, staff, wait, fix, reason, failed=0):
         for i, h in staff.items():
             loads[i] += h
         labor = sum(rates[i] * h for i, h in staff.items())
-        units = calls if ai else 0
         rows.append(
             dict(
                 title=tasks[len(rows)][0],
                 hours=hours,
                 work=sum(staff.values()),
                 labor=labor,
-                cost=labor + units * 60,
-                ai=units * 60,
-                calls=units,
+                cost=labor,
+                ai=0,
+                calls=0,
                 staff=staff,
                 wait=wait,
                 fix=fix,
@@ -196,7 +232,6 @@ def simulate(path):
             {0: 2, 2: 7, 3: 4, 4: 4, 17: 3, 18: 3},
             1,
             0,
-            3,
             "При скидке 20% покупатель заплатит 800 ₽ за заказ на 1 000 ₽. По договору продавец покроет только 150 ₽ из 200 ₽ скидки.",
         )
         # Two parallel streams, time determined by the longer branch.
@@ -218,7 +253,6 @@ def simulate(path):
             staff,
             1 if junior else 4,
             2 if junior else 0,
-            10 + junior,
             "Никита рассчитал доли скидки, пока Павел занимался возвратами. Ошибку в округлении исправили за 2 ч."
             if junior
             else "Павел вернулся к работе над возвратами после того, как Илья принял его формулу без правок.",
@@ -239,7 +273,6 @@ def simulate(path):
             },
             wait,
             fix,
-            3 if coord else 0,
             (
                 f"Координатор указал, где учесть доплату при возврате. Павел проверил расчёт за час, ещё {fix} ч ушло на исправление округления."
                 if coord
@@ -249,7 +282,7 @@ def simulate(path):
         )
         # A coordinator can localize changes when the expert has no time to brief QA.
         # With a trained partner the extra rounding rule must also be checked.
-        queue = 10 + 4 * (1 - junior) + (2 if junior else -4) * coord
+        queue = 10 + 4 * (1 - junior) * (1 - coord) + training["extraQA"]
         wait = max(0, queue - (9 if serial else 12))
         if serial:
             fix = 1 + coord
@@ -260,7 +293,7 @@ def simulate(path):
                 if wait else f"Лена проверила возвраты за {queue} ч без дополнительного ожидания."
             )
         else:
-            switch = 2 if junior else 6
+            switch = 2 if training["assistedQA"] else 6
             fix = 2 if junior else 4
             hours = (queue + 1) // 2 + switch + 5 + fix
             staff = {
@@ -277,13 +310,14 @@ def simulate(path):
                 + ("Никита потратил 2 ч на задачи Тимура." if junior
                    else "Чтобы освободить Тимура, Артём на 6 ч отложил работу над журналом операций.")
             )
-        add(hours + wait, staff, wait, fix, 6 + fix, reason, 1 if fix > 2 else 0)
+        if training["missed"]:
+            reason += " В эти часы входят 2 чел.-ч на проверку округления по строкам чека."
+        add(hours + wait, staff, wait, fix, reason, 1 if fix > 2 else 0)
     else:
         add(
             15,
             {0: 3, 2: 13, 3: 9, 4: 8, 17: 5, 18: 5},
             2,
-            0,
             0,
             "Аналитики вручную сверяют акции и обращения.",
         )
@@ -304,7 +338,6 @@ def simulate(path):
             },
             6,
             4,
-            0,
             "Павел сначала рассчитывает скидку, затем настраивает возвраты.",
             1,
         )
@@ -313,7 +346,6 @@ def simulate(path):
             {0: 3, 1: 3, 3: 7, 4: 4, 5: 5, 11: 3, 12: 3},
             4,
             3,
-            0,
             "Алина согласует доплату с аналитиком и разработчиком.",
             1,
         )
@@ -322,7 +354,6 @@ def simulate(path):
             {1: 4, 5: 3, 15: 19, 16: 17, 8: 5, 11: 3},
             4,
             5,
-            0,
             "Лена и Тимур вручную готовят примеры, а Марк исправляет расчёт.",
             1,
         )
@@ -331,7 +362,6 @@ def simulate(path):
     add(
         8 if ready else 0,
         {0: 2, 1: 3, 14: 7, 15: 2, 16: 2, 17: 2, 18: 2} if ready else {},
-        0,
         0,
         0,
         "Техлид принимает результат. DevOps готовит откат, поддержка получает правило возврата."
@@ -359,7 +389,8 @@ def simulate(path):
         loads=loads,
         over=sum(max(h - capacity[i], 0) for i, h in enumerate(loads)),
         queue=queue if ai else 19,
-        trained=bool(junior),
+        trained=training["learned"],
+        coaching=training,
         tests=tests,
         ready=ready,
         first=100 - totals["failed"] * 5,
@@ -369,38 +400,27 @@ def simulate(path):
 paths = ["".join(p) for p in product("01", repeat=3)]
 
 
-# Rules use what is known before each choice, not a search over outcomes.
-def recommend(prefix):
-    if not prefix:
-        return "1"  # expert already has returns
-    if len(prefix) == 1:
-        return "1" if prefix == "0" else "0"  # request help only if expert busy
-    return "0" if prefix[0] == "1" or prefix == "00" else "1"
-
-
-def complete(prefix):
-    while len(prefix) < 3:
-        prefix += recommend(prefix)
-    return prefix
+def pair_options():
+    # Only use the initial and development stages. No look-ahead to later votes.
+    options = []
+    for key, owner, reviewer, mentor in (("0",5,1,False),("1",6,5,True)):
+        rows = simulate(key+"00")["rows"][:2]
+        load = lambda i: sum(row["staff"].get(i,0) for row in rows)
+        options.append(dict(
+            key=key, owner=owner, reviewer=reviewer, mentor=mentor,
+            ownerHours=load(owner), reviewHours=load(reviewer),
+            available=load(owner)<=capacity[owner] and load(reviewer)<=capacity[reviewer],
+            hours=rows[1]["hours"], labor=rows[1]["labor"],
+        ))
+    return options
 
 
 # The original three choices remain readable for saved projects.
 routes = ["".join(p) for p in product("01", repeat=5)]
 
 
-def rollout_advice(prefix):
-    base = complete(prefix[:3])
-    if len(prefix) < 4:
-        # Prefer saving the original line amounts when a trained developer is available.
-        prefix = base + ("0" if base[0] == "1" else "1")
-    if len(prefix) < 5:
-        slack = 80 - simulate(base)["hours"] - correction(prefix)[0]
-        prefix += "1" if slack >= 7 else "0"
-    return prefix
-
-
 def correction(path):
-    trained = path[0] == "1"
+    trained = coaching(path)["assistedRefund"]
     if path[3] == "0":
         hours = 7 if trained else 12
         return (
@@ -446,7 +466,7 @@ def extended_matrix(path):
             owner=8 if path[3:4] == "1" else 12,
             review=15,
             agent=None,
-            mode="HITP",
+            mode="HAM",
             features=[0.6, 0.9, 0.3, 0.5, 0.5],
             risks=[0.8, 0.7, 0.9],
             affinity=0.64,
@@ -482,16 +502,16 @@ def extended(path):
     r = simulate(path if manual else path[:3])
     rows = r["rows"]
 
-    def build(title, hours, staff, wait, fix, calls, reason, failed):
+    def build(title, hours, staff, wait, fix, reason, failed):
         labor = sum(rates[i] * h for i, h in staff.items())
         return dict(
             title=title,
             hours=hours,
             work=sum(staff.values()),
             labor=labor,
-            cost=labor + calls * 60,
-            ai=calls * 60,
-            calls=calls,
+            cost=labor,
+            ai=0,
+            calls=0,
             staff=staff,
             wait=wait,
             fix=fix,
@@ -510,7 +530,7 @@ def extended(path):
     else:
         hours, staff, wait, fix, why = correction(path)
     rows.insert(
-        4, build("Возврат", hours, staff, wait, fix, 0 if manual else 3, why, 1)
+        4, build("Возврат", hours, staff, wait, fix, why, 1)
     )
     r["tests"].append(
         dict(
@@ -522,7 +542,7 @@ def extended(path):
     wave = not manual and path[4] == "1"
     if not r["ready"]:
         rows[-1] = build(
-            "Выпуск", 0, {}, 0, 0, 0, "Проверки не пройдены. Выпуск остановлен.", 0
+            "Выпуск", 0, {}, 0, 0, "Проверки не пройдены. Выпуск остановлен.", 0
         )
     elif wave:
         extra = 7 if path[2] == "1" else 5
@@ -532,7 +552,6 @@ def extended(path):
             {0: 2, 1: 4, 14: 10, 15: 4, 16: 4, 17: 4, 18: 3},
             extra,
             0,
-            2,
             f"Сначала скидку получили 10% покупателей. Команда следила за заказами и обращениями {extra} ч, затем открыла акцию для всех.",
             0,
         )
@@ -543,11 +562,10 @@ def extended(path):
             {0: 2, 1: 4, 14: 7, 15: 2, 16: 2, 17: 5, 18: 5, 13: 4},
             0,
             0,
-            0,
             "Скидку сразу получили все покупатели. На случай сбоя Артём и сотрудники поддержки остались на дежурстве.",
             0,
         )
-    r.update(path=path, exposure=10 if wave else 100)
+    r.update(path=path, exposure=10 if wave else 100, coaching=coaching("" if manual else path))
     for k in ("hours", "cost", "work", "ai", "labor", "wait", "fix", "failed", "calls"):
         r[k] = sum(row[k] for row in rows)
     r["loads"] = [sum(row["staff"].get(i, 0) for row in rows) for i in range(19)]

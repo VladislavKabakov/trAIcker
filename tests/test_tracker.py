@@ -84,11 +84,12 @@ class Tests(unittest.TestCase):
         s["agents"][0]["effort"] = "invalid"
         self.assertRaises(ValueError, server.validate, s)
 
-    def test_best_is_not_cheapest(self):
-        self.assertGreater(
-            sim.simulate(sim.complete(""))["cost"],
-            min(sim.simulate(p)["cost"] for p in sim.paths),
-        )
+    def test_neutral_state(self):
+        data = server.state()
+        for state in (data, data["v2"]):
+            self.assertNotIn("advice", state)
+            self.assertNotIn("best", state)
+        self.assertEqual(len(data["v2"]["results"]), 33)
 
     def test_fork(self):
         r, _ = server.prepare(dict(op="start"))
@@ -125,7 +126,7 @@ class LaunchTests(unittest.TestCase):
             if path != "manual":
                 for i in range(5):
                     pref = path[:i]
-                    other = sim.extended(sim.rollout_advice(pref))
+                    other = sim.extended(pref.ljust(5, "0"))
                     self.assertEqual(s["rows"][: i + 1], other["rows"][: i + 1])
                     self.assertEqual(
                         sim.extended_matrix(pref)[i]["owner"],
@@ -134,9 +135,9 @@ class LaunchTests(unittest.TestCase):
             self.assertEqual(s["first"], 100 - 5 * sum(r["failed"] for r in s["rows"]))
 
     def test_legacy_and_decision_cost(self):
-        self.assertEqual(sim.simulate("111")["cost"], 445700)
+        self.assertEqual(sim.simulate("111")["cost"], 444200)
         self.assertGreater(sim.extended("11111")["hours"], 80)
-        self.assertLess(sim.extended(sim.rollout_advice(""))["hours"], 80)
+        self.assertLess(sim.extended("10100")["hours"], 80)
 
     def test_new_release_gate(self):
         with patch.object(sim, "partial_check", return_value=False):
@@ -164,12 +165,10 @@ class LaunchTests(unittest.TestCase):
         cards = server.restore_cards(dict(cards={"EXT-123": dict(log=log)}), 1)
         self.assertEqual(cards["EXT-123"]["title"], "a")
 
-    def test_advice_and_acceptance(self):
+    def test_release_and_acceptance(self):
         for path in sim.routes:
             run = sim.extended(path)
             self.assertEqual(len([s for s in run["rows"] if s["failed"]]), run["failed"])
-            remaining = 80 - sum(row["hours"] for row in run["rows"][:-1])
-            self.assertEqual(sim.rollout_advice(path[:4])[4] == "1", remaining >= 15)
             self.assertEqual(run["rows"][-1]["hours"], 8 if path[4]=="0" else (15 if path[2]=="1" else 13))
             self.assertEqual(sim.extended_matrix(path)[2]["agent"], 2 if path[1]=="1" else None)
 
@@ -185,3 +184,30 @@ class LaunchTests(unittest.TestCase):
         self.assertFalse(agents.matches_case(3, "Верните 800 ₽. Продавцу вернутся 150 ₽, площадке 50 ₽."))
         self.assertFalse(agents.matches_case(3, "Покупателю причитается 1 000 ₽."))
         self.assertTrue(agents.matches_case(3, "Покупателю возвращаем 800 ₽, а 150 ₽ и 50 ₽ аннулируем."))
+
+    def test_pair_capacity(self):
+        pair=sim.pair_options()
+        self.assertEqual([(o["hours"],o["owner"],o["reviewer"]) for o in pair],[(29,5,1),(23,6,5)])
+        self.assertTrue(all(o["available"] for o in pair))
+        small=sim.capacity.copy()
+        small[6]=10
+        with patch.object(sim,"capacity",small):
+            self.assertFalse(sim.pair_options()[1]["available"])
+            self.assertTrue(sim.pair_options()[0]["available"])
+
+    def test_skill_outcomes(self):
+        for path in sim.routes:
+            r=sim.extended(path)
+            c=r["coaching"]
+            self.assertEqual(c["learned"],path[0]=="1")
+            self.assertEqual(c["assistedQA"],path[0]+path[2]=="10")
+            self.assertEqual(c["assistedRefund"],path[0]+path[3]=="10")
+            self.assertEqual(c["missed"],path.startswith("11"))
+            self.assertEqual(c["reviewed"],c["missed"])
+            if c["missed"]:
+                self.assertEqual(c["rounding"]["byLine"],20000)
+                self.assertEqual(c["rounding"]["byOrder"],20001)
+                self.assertEqual(r["queue"],12)
+                self.assertEqual(sim.matrix(path)[3]["mode"],"HITP")
+        self.assertFalse(sim.coaching("11")["reviewed"])
+        self.assertFalse(sim.coaching("")["learned"])

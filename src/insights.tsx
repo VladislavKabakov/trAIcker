@@ -1,7 +1,8 @@
 import React, { useState } from "react";
+import { aiName, Prompt } from "./people";
 import { ArrowRight, Bot, RotateCcw } from "lucide-react";
 
-const money = (x: number) => Math.round(x).toLocaleString("ru-RU") + " ₽";
+import { rub as money, smallRub, UsageLine, UsageTotal } from "./pricing";
 const delta = (x: number, unit = " ч") =>
   (x > 0 ? "+" : "") + x.toLocaleString("ru-RU") + unit;
 const names = ["Без ИИ", "Жюри", "trAIcker"];
@@ -17,7 +18,7 @@ function Mode({ value, change, options = names }) {
   );
 }
 
-export function Heatmap({ cols, people, avatar }) {
+export function Heatmap({ cols, people, avatar, titles = names }) {
   const [mode, setMode] = useState(1),
     [focus, select] = useState<number | null>(null);
   const x = cols[mode];
@@ -43,7 +44,7 @@ export function Heatmap({ cols, people, avatar }) {
             ? "Сверх лимита · " + x.over + " чел.-ч"
             : "Никто не превышает свой лимит"}
         </h3>
-        <Mode value={mode} change={setMode} />
+        <Mode value={mode} change={setMode} options={titles} />
       </div>
       <div className="staffFocus">
         {avatar(p.id)}
@@ -144,7 +145,13 @@ export function AgentsView({ r, d, choose, compare }) {
     const event = r.events.find((e) => e.role === i);
     const row = a.rows[i],
       base = b.rows[i];
-    return { name, event, row, base, saved: event ? base.cost - row.cost : 0 };
+    return {
+      name: aiName(i),
+      event,
+      row,
+      base,
+      saved: event ? base.cost - row.cost : 0,
+    };
   });
   const active = roles.filter((t) => t.event);
   const rest = a.rows.filter((_, i) => !roles[i]?.event);
@@ -183,7 +190,9 @@ export function AgentsView({ r, d, choose, compare }) {
                     {money(t.saved)}{" "}
                     <em>−{Math.round((100 * t.saved) / t.base.cost)}%</em>
                   </strong>
-                  <span>На {t.base.work - t.row.work} чел.-ч меньше</span>
+                  <span>
+                    Без ИИ {t.base.work} → с ИИ {t.row.work} чел.-ч
+                  </span>
                 </>
               ) : (
                 <>
@@ -210,6 +219,24 @@ export function AgentsView({ r, d, choose, compare }) {
             </div>
             <p>{event?.text || row.reason}</p>
             {event?.decision && <small>{event.decision}</small>}
+            {event && (
+              <>
+                <Prompt event={event} />
+                <UsageLine event={event} price={d.price} />
+              </>
+            )}
+            <small>
+              {!event
+                ? "Роман и Павел сверили выплаты без координатора."
+                : [
+                    "Софья сверяет вывод с договором.",
+                    a.trained
+                      ? "Наставник Павел проверяет формулу Никиты."
+                      : "Илья проверяет формулу Павла.",
+                    "Павел проверяет предложение, Алина утверждает доплату.",
+                    "Лена сопоставляет пример с чеком и решает, можно ли выпускать изменения.",
+                  ][selected]}
+            </small>
             {event?.source === "codex" && (
               <small>
                 {event.model} · ответ за {event.seconds} с{" "}
@@ -226,7 +253,10 @@ export function AgentsView({ r, d, choose, compare }) {
             {[
               ["Труд без ИИ", money(base.labor)],
               ["Труд по плану жюри", money(row.labor)],
-              ["Операции ИИ · " + row.calls + " × 60 ₽", money(row.ai)],
+              [
+                "Codex по токенам",
+                row.unknown ? "Нет данных" : smallRub(row.ai),
+              ],
               ["Сокращение затрат на этапе", money(base.cost - row.cost)],
               ["Доработка", base.fix + " → " + row.fix + " ч"],
               ["Возвраты на доработку", base.failed + " → " + row.failed],
@@ -239,25 +269,33 @@ export function AgentsView({ r, d, choose, compare }) {
           </div>
         </div>
         {selected === 2 && (
-          <button className="diagnosis" onClick={() => compare(opposite.path)}>
-            <div>
-              <b>
-                {event
-                  ? "Если Роман и Павел проверят выплаты вместе"
-                  : "Если подключить координатора"}
-              </b>
-              <br />
-              Разница по всему проекту · {delta(
-                opposite.cost - a.cost,
-                " ₽",
-              )} · {delta(opposite.hours - a.hours)} · приёмка {a.first}% →{" "}
-              {opposite.first}%
-            </div>
-            Сравнить <ArrowRight size={18} />
-          </button>
+          <>
+            <Coordinator a={a} other={opposite} />
+            <button
+              className="diagnosis"
+              onClick={() => compare(opposite.path)}
+            >
+              <div>
+                <b>
+                  {event
+                    ? "Если Роман и Павел проверят выплаты вместе"
+                    : "Если подключить координатора"}
+                </b>
+                <br />
+                Разница по всему проекту · {delta(
+                  opposite.cost - a.cost,
+                  " ₽",
+                )}{" "}
+                · {delta(opposite.hours - a.hours)} · приёмка {a.first}% →{" "}
+                {opposite.first}%
+              </div>
+              Сравнить <ArrowRight size={18} />
+            </button>
+          </>
         )}
       </section>
       <section className="reconcile">
+        <UsageTotal run={r} price={d.price} />
         <h3>Общая экономия по проекту</h3>
         <p>
           Из {money(b.cost - a.cost)} расчётной экономии на этапы с ответами
@@ -267,13 +305,6 @@ export function AgentsView({ r, d, choose, compare }) {
         <small>
           Этапы без отдельного ответа агента —{" "}
           {rest.map((x) => "«" + x.title + "»").join(", ")}.{" "}
-          {rest.some((x) => x.ai > 0) && (
-            <>
-              В их смете заложено {money(rest.reduce((s, x) => s + x.ai, 0))} на
-              операции ИИ. Это условная статья расходов, которую сценарий
-              учитывает даже без запросов к Codex.
-            </>
-          )}
         </small>
       </section>
     </div>
@@ -283,10 +314,11 @@ export function AgentsView({ r, d, choose, compare }) {
 export const defaults = {
   teams: 3,
   runs: 1,
-  use: 40,
+  included: false,
+  savings: 0,
+  margin: 0,
   fixed: 100000,
   one: 600000,
-  rate: 60,
 };
 export function Figures({ value, change, fields }) {
   return (
@@ -323,8 +355,8 @@ export function Figures({ value, change, fields }) {
 export function forecast(a, b, v) {
   const volume = v.teams * v.runs;
   const labor = (b.labor - a.labor) * volume;
-  const ai = a.calls * v.rate * volume;
-  const benefit = Math.round((labor * v.use) / 100);
+  const ai = v.included ? 0 : a.ai * volume;
+  const benefit = (+v.savings + +v.margin) * volume;
   const costs = ai + Number(v.fixed);
   const net = benefit - costs;
   const annual = net * 12 - Number(v.one);
@@ -341,7 +373,7 @@ export function forecast(a, b, v) {
     months: net > 0 ? Math.ceil(v.one / net) : null,
   };
 }
-export function Payback({ cols, v, V, mode, setMode }) {
+export function Payback({ cols, v, V, mode, setMode, titles = names }) {
   const x = cols[mode + 1],
     b = cols[0];
   const f = forecast(x, b, v);
@@ -354,12 +386,20 @@ export function Payback({ cols, v, V, mode, setMode }) {
   return (
     <div className="analysis">
       <div className="spread roiTitle">
-        <h3>Прогноз на 12 месяцев</h3>
-        <Mode value={mode} change={setMode} options={["Жюри", "trAIcker"]} />
+        <h3>Когда окупится внедрение trAIcker?</h3>
+        <Mode value={mode} change={setMode} options={titles.slice(1)} />
       </div>
       <small className="forecastNote">
-        Сколько стоит время, которое команда сможет потратить на другие задачи,
-        за вычетом расходов на ИИ, внедрение и поддержку.{" "}
+        {+v.one === 0 ? (
+          "Разовых затрат на внедрение нет."
+        ) : f.net <= 0 ? (
+          "Сокращения платежей и дополнительной маржи пока недостаточно для возврата вложений."
+        ) : (
+          <>
+            Чтобы вернуть {money(+v.one)} за внедрение при расчётной экономии{" "}
+            {money(f.net)} в месяц, потребуется {f.months} мес.
+          </>
+        )}{" "}
         {x.hours > 80 && (
           <>
             В этом варианте запуск опаздывает на {x.hours - 80} ч. Возможные
@@ -369,7 +409,7 @@ export function Payback({ cols, v, V, mode, setMode }) {
       </small>
       <div className="stats">
         {[
-          ["Эффект за год", money(f.annual)],
+          ["За год с учётом внедрения", money(f.annual)],
           ["В месяц после запуска", money(f.net)],
           [
             "Окупаемость",
@@ -389,6 +429,38 @@ export function Payback({ cols, v, V, mode, setMode }) {
             <strong>{n}</strong>
           </section>
         ))}
+      </div>
+      <div className="paybackExplanation">
+        <b>Расчёт за месяц</b>
+        <div className="moneyEquation">
+          <span>
+            <small>Снижение платежей и маржа</small>
+            {money(f.benefit)}
+          </span>
+          <i>−</i>
+          <span>
+            <small>Доплата за Codex</small>
+            {money(f.ai)}
+          </span>
+          <i>−</i>
+          <span>
+            <small>Поддержка</small>
+            {money(+v.fixed)}
+          </span>
+          <i>=</i>
+          <span>
+            <small>Остаток за месяц</small>
+            {money(f.net)}
+          </span>
+        </div>
+        <small>
+          Освободится {(b.work - x.work) * f.volume} чел.-ч по ставкам на{" "}
+          {money(f.labor)}. Пока зарплаты и объём продаж прежние, эти часы сами
+          по себе денег не приносят.{" "}
+          {x.unknown || x.unobserved
+            ? "Для части запросов расход неизвестен и не учтён."
+            : ""}
+        </small>
       </div>
       <div className="roiLayout">
         <section>
@@ -411,17 +483,30 @@ export function Payback({ cols, v, V, mode, setMode }) {
             fields={[
               ["teams", "Команд", 1000],
               ["runs", "Запусков на команду в месяц", 100],
-              ["use", "Доля времени для других задач, %", 100],
-              ["rate", "Операция ИИ, ₽", 1000000],
+              ["savings", "Сокращение платежей за запуск, ₽", 100000000],
+              ["margin", "Дополнительная маржа за запуск, ₽", 100000000],
               ["one", "Внедрение, ₽", 1000000000],
               ["fixed", "Поддержка в месяц, ₽", 100000000],
             ]}
           />
           <small>
-            Укажите, сколько времени команда действительно сможет использовать
-            для других задач. Например, 40% означают, что из каждых 10 свободных
-            часов 4 пойдут на новую работу.
+            Сюда входят, например, отменённый платёж подрядчику и маржа от
+            дополнительных заказов. Не считайте один и тот же эффект дважды.
           </small>
+          <label className="includedCheck">
+            <input
+              type="checkbox"
+              checked={v.included}
+              onChange={(e) => V({ ...v, included: e.target.checked })}
+            />{" "}
+            Все запросы входят в подписку без доплаты
+          </label>
+          <button
+            className="textbtn sampleCash"
+            onClick={() => V({ ...defaults, savings: 100000, margin: 50000 })}
+          >
+            Пример с подрядчиком и продажами
+          </button>
         </section>
         <section className="curve">
           <h3>Накопленный эффект</h3>
@@ -487,15 +572,33 @@ export function Payback({ cols, v, V, mode, setMode }) {
             <small>12 мес.</small>
           </div>
           <p>
-            Запусков в месяц — {f.volume}. Команда сэкономит{" "}
-            {(b.work - x.work) * f.volume} чел.-ч стоимостью {money(f.labor)}.
-            На другие задачи пойдёт {+v.use}% этого времени ({money(f.benefit)}
-            ). Из этой суммы вычитаем {money(f.ai)} за ИИ и {money(+v.fixed)} за
-            поддержку.
+            Запусков в месяц — {f.volume}. Платежи сократятся на{" "}
+            {money(f.volume * v.savings)}, дополнительная маржа составит{" "}
+            {money(f.volume * v.margin)}. Расходы на поддержку и Codex —{" "}
+            {money(f.costs)} в месяц.
           </p>
         </section>
       </div>
       <section className="reconcile">
+        <h3>Себестоимость принятой задачи</h3>
+        <p>
+          {!x.ready || !f.volume ? (
+            "Нет принятых задач для расчёта."
+          ) : (
+            <>
+              При {f.volume * 12} сопоставимых запусках за год на одну задачу
+              приходится {money(x.labor)} труда, {smallRub(f.ai / f.volume)} за
+              Codex и {money((+v.one + 12 * v.fixed) / (12 * f.volume))}{" "}
+              внедрения и поддержки. Итого{" "}
+              {money(
+                x.labor +
+                  f.ai / f.volume +
+                  (+v.one + 12 * v.fixed) / (12 * f.volume),
+              )}{" "}
+              против {money(b.cost)} без ИИ.
+            </>
+          )}
+        </p>
         <h3>На чём основан прогноз</h3>
         <p>
           Расчёт предполагает, что каждый месяц команды выполняют одинаковый
@@ -509,6 +612,108 @@ export function Payback({ cols, v, V, mode, setMode }) {
           примере условны.
         </small>
       </section>
+    </div>
+  );
+}
+
+function Coordinator({ a, other }) {
+  const [fees, set] = useState({ one: 0, support: 0, volume: 12 });
+  const [three, four] = a.path[1] === "1" ? [other, a] : [a, other];
+  const difference = three.cost - four.cost;
+  const budget = fees.volume * difference - fees.one - fees.support * 12;
+  const safe =
+    four.ready &&
+    four.hours <= three.hours &&
+    four.first >= three.first &&
+    four.over <= three.over;
+  return (
+    <div className="coordCompare">
+      <h3>Стоит ли подключать четвёртого агента?</h3>
+      <small>
+        Меняем только второе решение жюри. В варианте с тремя агентами доплату
+        сверяют Роман и Павел. Остальные условия одинаковы.
+      </small>
+      <table>
+        <thead>
+          <tr>
+            <th>Весь проект</th>
+            <th>3 агента</th>
+            <th>С координатором</th>
+          </tr>
+        </thead>
+        <tbody>
+          {[
+            ["Стоимость", (x) => money(x.cost)],
+            ["До запуска", (x) => x.hours + " ч"],
+            ["С первого раза", (x) => x.first + "%"],
+            ["Перегрузка", (x) => x.over + " ч"],
+          ].map(([label, read]: any) => (
+            <tr key={label}>
+              <td>{label}</td>
+              <td>{read(three)}</td>
+              <td>{read(four)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p>
+        Павел тратит на сверку 1 ч вместо 4 ч.{" "}
+        {four.queue > three.queue
+          ? "Из-за дополнительной проверки округления команде нужно на " +
+            (four.queue - three.queue) +
+            " ч больше на возвраты."
+          : "Координатор уточняет, где учесть доплату, и объём проверок снижается с " +
+            three.queue +
+            " до " +
+            four.queue +
+            " ч."}
+      </p>
+      <p>
+        С координатором проект {difference >= 0 ? "дешевле" : "дороже"} на{" "}
+        {money(Math.abs(difference))}.{" "}
+        {!safe
+          ? [
+              four.hours > three.hours &&
+                "Запуск займёт на " + (four.hours - three.hours) + " ч больше.",
+              four.first < three.first &&
+                "Приёмка с первого раза снизится на " +
+                  (three.first - four.first) +
+                  " п. п.",
+              four.over > three.over &&
+                "Перегрузка вырастет на " + (four.over - three.over) + " ч.",
+              !four.ready && "Выпуск заблокирован.",
+            ]
+              .filter(Boolean)
+              .join(" ")
+          : difference > 0
+            ? "Срок, приёмка и загрузка не ухудшаются."
+            : "Экономии по смете нет."}
+      </p>
+      <small>
+        {four.rows[2].unobserved || four.rows[2].unknown
+          ? "Расход координатора неизвестен. В смете учтены только доступные данные."
+          : "По токенам координатора учтено " +
+            smallRub(four.rows[2].ai) +
+            "."}{" "}
+        Дефекты после выпуска в этом кейсе не измеряются.
+      </small>
+      <details>
+        <summary>Покроет ли разница подключение и поддержку?</summary>
+        <Figures
+          value={fees}
+          change={set}
+          fields={[
+            ["volume", "Таких задач в год", 100000],
+            ["one", "Подключение, ₽", 1e9],
+            ["support", "Поддержка в месяц, ₽", 1e8],
+          ]}
+        />
+        <p>
+          Разница в сметах за год после расходов на координатора —{" "}
+          {money(budget)}. Это оценка стоимости труда и запросов. Денежный
+          эффект рассчитывается отдельно во вкладке «Окупаемость».
+        </p>
+      </details>
     </div>
   );
 }
